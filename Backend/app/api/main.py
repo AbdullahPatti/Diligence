@@ -6,6 +6,7 @@ import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from langchain_core.messages import HumanMessage
 from langgraph.types import Command
@@ -34,6 +35,12 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Diligence API", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[o.strip() for o in get_settings().frontend_origins.split(",") if o.strip()],
+    allow_methods=["GET", "POST", "DELETE"],
+    allow_headers=["Content-Type"],
+)
 
 
 # ---------- request bodies ----------
@@ -158,6 +165,17 @@ async def get_thread(thread_id: str, user_id: str = Query(...)):
 @app.get("/api/watchlist")
 async def get_watchlist(user_id: str = Query(...)):
     check_user(user_id)
+    return {"symbols": get_store().get_watchlist(user_id)}
+
+
+@app.post("/api/watchlist/{symbol}")
+async def add_to_watchlist(symbol: str, user_id: str = Query(...)):
+    """The user pressed "Watch" themselves, so no approval step is needed."""
+    check_user(user_id)
+    symbol = symbol.upper()
+    if symbol not in await get_provider().companies():
+        raise HTTPException(404, "Unknown symbol")
+    get_store().add_to_watchlist(user_id, [symbol])
     return {"symbols": get_store().get_watchlist(user_id)}
 
 

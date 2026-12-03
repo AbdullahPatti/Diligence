@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     max_fetch_attempts: int = 2
     max_report_rewrites: int = 1
 
+    frontend_origins: str = "http://localhost:3000"  # comma-separated, e.g. your Vercel URL
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -176,11 +176,13 @@ async def resolve(state: State) -> dict:
     symbols, errors = [], {}
 
     for mention in state.get("mentions", []):
-        if mention.upper() in companies:  # already a ticker
+        matches = [] if mention.isupper() else search_companies(mention, companies)
+        sureness = how_sure(matches) if matches else "none"
+        if mention.upper() in companies and (mention.isupper() or sureness == "none"):
+            # a ticker: typed in CAPITALS ("FFC"), or lowercase with no better name match ("ffc").
+            # "Engro" is also a ticker, but the name search finds several Engros, so we ask.
             sym = mention.upper()
         else:
-            matches = search_companies(mention, companies)
-            sureness = how_sure(matches)
             if sureness == "none":
                 errors[mention] = f"No PSX company matches '{mention}'"
                 continue
