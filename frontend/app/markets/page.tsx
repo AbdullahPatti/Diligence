@@ -1,7 +1,7 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
-import { dl, fmt, getJSON, heat, signed, short } from "@/lib/api";
+import { download, fmt, getJSON, heat, signed, short } from "@/lib/api";
 import { CountUp, Reveal } from "@/components/Motion";
 
 type Row = { symbol: string; name: string; sector: string | null; price: number | null; change_pct: number | null; change_1y_pct: number | null; pe: number | null; dividend_yield: number | null; kse100: boolean; volume: number | null };
@@ -71,7 +71,7 @@ export default function Markets() {
             <button className={`tab ${kse ? "on" : ""}`} onClick={() => setKse(true)}>KSE-100</button>
             <button className={`tab ${!kse ? "on" : ""}`} onClick={() => setKse(false)}>All shares</button>
           </div>
-          <a className="btn btn-ghost btn-sm" href={dl(`/api/export/market.csv`)}>Export CSV ↓</a>
+          <button className="btn btn-ghost btn-sm" onClick={() => download(`/api/export/market.csv`)}>Export CSV ↓</button>
         </div>
       </header>
 

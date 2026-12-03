@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     google_api_key: str = ""
     llm_model: str = "gemini-3.7-flash"
     groq_api_key: str = ""
+    resend_api_key: str = ""       # password-reset emails; without it the reset link is written to the server log
+    email_from: str = "Diligence <onboarding@resend.dev>"
+    app_url: str = "http://localhost:3000"   # where reset links point (your Vercel address once deployed)
     groq_model: str = "openai/gpt-oss-120b"  # backup when Gemini fails; change in .env if Groq retires it
     data_mode: Literal["live", "fixture"] = "fixture"
 

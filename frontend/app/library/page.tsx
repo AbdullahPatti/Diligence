@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { account, copy, dl, fmt, getJSON, post, send, signed, userId } from "@/lib/api";
+import { account, copy, download, fmt, getJSON, post, send, signed, userId } from "@/lib/api";
 import Markdown from "@/components/Markdown";
 import Picker from "@/components/Picker";
 
@@ -83,7 +83,7 @@ export default function Library() {
                     <div className="chosen">{note.symbols.split(",").filter(Boolean).map((s) => <Link key={s} href={`/company/${s}`} className="pill sun ticker">{s}</Link>)}</div>
                   </div>
                   <div style={{ display: "flex", gap: 8 }}>
-                    <a className="btn btn-ghost btn-sm" href={dl(`/api/notes/${note.id}.md?user_id=${u}`)}>Markdown ↓</a>
+                    <button className="btn btn-ghost btn-sm" onClick={() => download(`/api/notes/${note.id}.md?user_id=${u}`)}>Markdown ↓</button>
                     <button className="btn btn-ghost btn-sm" onClick={async () => { if (await copy(note.body)) { setCopied(true); setTimeout(() => setCopied(false), 1500); } }}>{copied ? "Copied ✓" : "Copy"}</button>
                     <button className="btn btn-ghost btn-sm" onClick={() => remove(note.id)}>Delete</button>
                   </div>
@@ -100,7 +100,7 @@ export default function Library() {
         <section className="surface card-pad">
           <div className="toolbar">
             <div style={{ flex: 1, minWidth: 240 }}><Picker placeholder="Watch another company" onPick={async (h) => { await send(`/api/watchlist/${h.symbol}?user_id=${u}`, "POST").catch(() => {}); load(); }} /></div>
-            <a className="btn btn-ghost btn-sm" href={dl(`/api/export/watchlist.csv?user_id=${u}`)}>Export CSV ↓</a>
+            <button className="btn btn-ghost btn-sm" onClick={() => download(`/api/export/watchlist.csv?user_id=${u}`)}>Export CSV ↓</button>
             {watch.length > 1 && <Link className="btn btn-primary btn-sm" href={`/compare?s=${watch.slice(0, 4).join(",")}`}>Compare these →</Link>}
           </div>
           {watch.length === 0 ? <div className="empty"><span className="display">Nothing watched.</span>Search above, or press Watch on any company page.</div> : (

@@ -82,7 +82,15 @@ memories = Table(
     Column("created_at", DateTime(timezone=True), nullable=False),
 )
 
+reset_tokens = Table(
+    "reset_tokens", metadata,
+    Column("token_hash", String(64), primary_key=True),
+    Column("user_id", String(64), nullable=False),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+)
+
 SESSION_DAYS = 30
+RESET_MINUTES = 30
 
 
 def hash_password(password: str, salt: bytes | None = None) -> str:
@@ -256,6 +264,32 @@ class Store:
     def end_session(self, token: str) -> None:
         with self.engine.begin() as c:
             c.execute(delete(sessions).where(sessions.c.token_hash == _token_hash(token)))
+
+    def user_by_email(self, email: str) -> dict | None:
+        with self.engine.connect() as c:
+            row = c.execute(select(users.c.id, users.c.name, users.c.email).where(users.c.email == email.lower())).mappings().first()
+            return dict(row) if row else None
+
+    def new_reset_token(self, user_id: str) -> str:
+        import secrets
+        from datetime import timedelta
+        token = secrets.token_urlsafe(32)
+        with self.engine.begin() as c:
+            c.execute(delete(reset_tokens).where(reset_tokens.c.user_id == user_id))  # only the newest link works
+            c.execute(reset_tokens.insert().values(token_hash=_token_hash(token), user_id=user_id,
+                                                   expires_at=now() + timedelta(minutes=RESET_MINUTES)))
+        return token
+
+    def reset_password(self, token: str, password: str) -> bool:
+        """Use a reset link once. Signs the user out everywhere."""
+        with self.engine.begin() as c:
+            row = c.execute(select(reset_tokens).where(reset_tokens.c.token_hash == _token_hash(token))).mappings().first()
+            if not row or row["expires_at"] < now():
+                return False
+            c.execute(update(users).where(users.c.id == row["user_id"]).values(password_hash=hash_password(password)))
+            c.execute(delete(reset_tokens).where(reset_tokens.c.user_id == row["user_id"]))
+            c.execute(delete(sessions).where(sessions.c.user_id == row["user_id"]))
+        return True
 
     def adopt(self, guest_id: str, user_id: str) -> None:
         """Move a guest's chats, notes, alerts and watchlist into their new account."""

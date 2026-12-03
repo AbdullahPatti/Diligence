@@ -2,7 +2,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { account, copy, dl, getJSON, saveNote, send, stream, userId, StreamEvent } from "@/lib/api";
+import { account, copy, download, getJSON, saveNote, send, stream, userId, StreamEvent } from "@/lib/api";
 import Markdown from "./Markdown";
 import ReportCard, { Report } from "./ReportCard";
 import { Check, Chevron, Cross, Send } from "./Icons";
@@ -205,10 +205,10 @@ export default function Chat() {
               <div className="answer-actions">
                 <button className="btn btn-ghost btn-sm" onClick={() => doCopy(i)}>{copied === i ? "Copied ✓" : "Copy"}</button>
                 <button className="btn btn-ghost btn-sm" onClick={() => save(i)} disabled={t.saved}>{t.saved ? "Saved to Library ✓" : "Save as note"}</button>
-                {i === turns.length - 1 && thread.current && <a className="btn btn-ghost btn-sm" href={dl(`/api/export/chat/${thread.current}.md?user_id=${userId()}`)}>Export chat ↓</a>}
+                {i === turns.length - 1 && thread.current && <button className="btn btn-ghost btn-sm" onClick={() => download(`/api/export/chat/${thread.current}.md?user_id=${userId()}`)}>Export chat ↓</button>}
                 {t.report && Object.keys(t.report.companies).length > 1 && <>
                   <Link className="btn btn-ghost btn-sm" href={`/compare?s=${Object.keys(t.report.companies).join(",")}`}>Open in Compare</Link>
-                  <a className="btn btn-ghost btn-sm" href={dl(`/api/export/compare.csv?symbols=${Object.keys(t.report.companies).join(",")}`)}>CSV ↓</a>
+                  <button className="btn btn-ghost btn-sm" onClick={() => download(`/api/export/compare.csv?symbols=${Object.keys(t.report!.companies).join(",")}`)}>CSV ↓</button>
                 </>}
                 {t.report && Object.keys(t.report.companies).length === 1 && <Link className="btn btn-ghost btn-sm" href={`/company/${Object.keys(t.report.companies)[0]}`}>Charts and news →</Link>}
               </div>

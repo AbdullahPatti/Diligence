@@ -54,6 +54,7 @@ function SignIn() {
           <input className="input" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label>
         <label className="field"><span>Password{mode === "up" ? " · at least 8 characters" : ""}</span>
           <input className="input" type="password" autoComplete={mode === "up" ? "new-password" : "current-password"} required minLength={mode === "up" ? 8 : 1} value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+        {mode === "in" && <Link href="/reset" className="linkish" style={{ fontSize: 13, justifySelf: "end", marginTop: -8 }}>Forgot password?</Link>}
         {error && <div className="error-box">{error}</div>}
         <button className="btn btn-primary" disabled={busy} style={{ width: "100%" }}>{busy ? "One moment…" : mode === "in" ? "Sign in" : "Create account"} <span className="arrow">→</span></button>
         <p className="muted" style={{ fontSize: 13, margin: 0, textAlign: "center" }}>

@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
-import { dl, fmt, getJSON, money, saveNote, SERIES, short } from "@/lib/api";
+import { download, fmt, getJSON, money, saveNote, SERIES, short } from "@/lib/api";
 import LineChart from "@/components/LineChart";
 import Picker from "@/components/Picker";
 import { Reveal } from "@/components/Motion";
@@ -108,7 +108,7 @@ function Compare() {
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
               <h2 className="section-title" style={{ margin: 0 }}>The companies</h2>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <a className="btn btn-ghost btn-sm" href={dl(`/api/export/compare.csv?symbols=${key}`)}>Download CSV ↓</a>
+                <button className="btn btn-ghost btn-sm" onClick={() => download(`/api/export/compare.csv?symbols=${key}`)}>Download CSV ↓</button>
                 <button className="btn btn-ghost btn-sm" onClick={save} disabled={saved}>{saved ? "Saved to Library ✓" : "Save as note"}</button>
                 <Link className="btn btn-primary btn-sm" href={`/research?q=${encodeURIComponent(`Compare ${symbols.join(" and ")}`)}`}>Ask for a written brief <span className="arrow">→</span></Link>
               </div>

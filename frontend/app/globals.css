@@ -12,17 +12,17 @@
     Bustanist         stickers on the landing page
 */
 
-@font-face { font-family: "Gazpacho"; src: url("/fonts/licensed/Gazpacho-Regular.otf"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "Gazpacho"; src: url("/fonts/licensed/Gazpacho-Bold.otf"); font-weight: 700; font-display: swap; }
-@font-face { font-family: "Gazpacho"; src: url("/fonts/licensed/Gazpacho-Black.otf"); font-weight: 900; font-display: swap; }
-@font-face { font-family: "Gazpacho"; src: url("/fonts/licensed/Gazpacho-Italic.otf"); font-weight: 400; font-style: italic; font-display: swap; }
-@font-face { font-family: "Provicali"; src: url("/fonts/licensed/Provicali.otf"); font-display: swap; }
-@font-face { font-family: "Bustanist"; src: url("/fonts/licensed/Bustanist.otf"); font-display: swap; }
-@font-face { font-family: "Helvetica Local"; src: url("/fonts/licensed/Helvetica.ttf"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "Helvetica Local"; src: url("/fonts/licensed/Helvetica-Bold.ttf"); font-weight: 700; font-display: swap; }
-@font-face { font-family: "Gotham"; src: url("/fonts/licensed/GothamBook.ttf"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "Gotham"; src: url("/fonts/licensed/GothamMedium.ttf"); font-weight: 500; font-display: swap; }
-@font-face { font-family: "Gotham"; src: url("/fonts/licensed/GothamBold.ttf"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Gazpacho"; src: url("/fonts/licensed/Gazpacho-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Gazpacho"; src: url("/fonts/licensed/Gazpacho-Bold.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Gazpacho"; src: url("/fonts/licensed/Gazpacho-Black.woff2") format("woff2"); font-weight: 900; font-display: swap; }
+@font-face { font-family: "Gazpacho"; src: url("/fonts/licensed/Gazpacho-Italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "Provicali"; src: url("/fonts/licensed/Provicali.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Bustanist"; src: url("/fonts/licensed/Bustanist.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Helvetica Local"; src: url("/fonts/licensed/Helvetica.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Helvetica Local"; src: url("/fonts/licensed/Helvetica-Bold.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Gotham"; src: url("/fonts/licensed/GothamBook.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Gotham"; src: url("/fonts/licensed/GothamMedium.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Gotham"; src: url("/fonts/licensed/GothamBold.woff2") format("woff2"); font-weight: 700; font-display: swap; }
 
 :root {
   --ivory: #fbf6ea;

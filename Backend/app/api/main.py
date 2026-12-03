@@ -19,6 +19,7 @@ from ..config import get_settings
 from ..data.provider import get_provider
 from ..jobs.refresh import daily_loop
 from ..store.db import get_store
+from .security import limiter, tickets
 
 logger = logging.getLogger("diligence")
 
@@ -49,10 +50,14 @@ SIGNED_IN: ContextVar[str | None] = ContextVar("signed_in", default=None)
 
 @app.middleware("http")
 async def read_session(request, call_next):
-    auth = request.headers.get("authorization", "")
-    token = request.query_params.get("token") if not auth else auth.removeprefix("Bearer ").strip()
-    user = await asyncio.to_thread(get_store().session_user, token) if token else None
-    reset = SIGNED_IN.set(user["id"] if user else None)
+    token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    if token:
+        user = await asyncio.to_thread(get_store().session_user, token)
+        uid = user["id"] if user else None
+    else:
+        # download links carry a one-use ticket, never the session token
+        uid = tickets.redeem(request.query_params["ticket"]) if "ticket" in request.query_params else None
+    reset = SIGNED_IN.set(uid)
     try:
         return await call_next(request)
     finally:
@@ -417,12 +422,83 @@ async def register(body: RegisterIn):
     return await asyncio.to_thread(signed_in_response, user, body.guest_id)
 
 
+def client_ip(request: Request) -> str:
+    # Render and Vercel put the real address first in X-Forwarded-For
+    return request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (request.client.host if request.client else "?")
+
+
+def too_many(*keys: str) -> None:
+    if wait := limiter.blocked(*keys):
+        raise HTTPException(429, f"Too many attempts. Try again in {max(wait // 60, 1)} minute(s).", headers={"Retry-After": str(wait)})
+
+
 @app.post("/api/auth/login")
-async def login(body: LoginIn):
+async def login(body: LoginIn, request: Request):
+    keys = (f"email:{body.email.lower()}", f"ip:{client_ip(request)}")
+    too_many(*keys)
     user = await asyncio.to_thread(get_store().login, body.email, body.password)
     if not user:
+        limiter.failed(*keys)
         raise HTTPException(401, "Wrong email or password")
+    limiter.succeeded(keys[0])
     return await asyncio.to_thread(signed_in_response, user, body.guest_id)
+
+
+@app.post("/api/auth/ticket")
+async def download_ticket():
+    """A one-use link ticket for downloads (valid one minute)."""
+    uid = SIGNED_IN.get()
+    if not uid:
+        raise HTTPException(401, "Not signed in")
+    return {"ticket": tickets.issue(uid)}
+
+
+class ForgotIn(BaseModel):
+    email: str = Field(max_length=254)
+
+
+class ResetIn(BaseModel):
+    token: str = Field(min_length=20, max_length=100)
+    password: str = Field(min_length=8, max_length=200)
+
+
+log = logging.getLogger("diligence.auth")
+
+
+async def send_reset_email(to: str, name: str, link: str) -> None:
+    s = get_settings()
+    if not s.resend_api_key:
+        log.warning("No RESEND_API_KEY: password reset link for %s: %s", to, link)
+        return
+    import httpx
+    html = (f"<p>Hi {name},</p><p>Someone asked to reset your Diligence password. If it was you, "
+            f'<a href="{link}">choose a new password</a>. The link works once, for 30 minutes.</p>'
+            "<p>If it wasn't you, ignore this email; your password stays the same.</p>")
+    async with httpx.AsyncClient(timeout=15) as client:
+        r = await client.post("https://api.resend.com/emails", headers={"Authorization": f"Bearer {s.resend_api_key}"},
+                              json={"from": s.email_from, "to": [to], "subject": "Reset your Diligence password", "html": html})
+    if r.status_code >= 300:
+        log.error("Reset email failed (%s): %s", r.status_code, r.text[:200])
+
+
+@app.post("/api/auth/forgot")
+async def forgot(body: ForgotIn, request: Request):
+    """Always says the same thing, so nobody can use it to find out which emails have accounts."""
+    key = f"forgot:{client_ip(request)}"
+    too_many(key)
+    limiter.failed(key)  # counts every request: at most 5 reset emails per 15 minutes per address
+    user = await asyncio.to_thread(get_store().user_by_email, body.email)
+    if user:
+        token = await asyncio.to_thread(get_store().new_reset_token, user["id"])
+        await send_reset_email(user["email"], user["name"], f"{get_settings().app_url}/reset?token={token}")
+    return {"ok": True, "message": "If that email has an account, a reset link is on its way."}
+
+
+@app.post("/api/auth/reset")
+async def reset(body: ResetIn):
+    if not await asyncio.to_thread(get_store().reset_password, body.token, body.password):
+        raise HTTPException(400, "That reset link has expired or was already used. Ask for a new one.")
+    return {"ok": True}
 
 
 @app.get("/api/auth/me")

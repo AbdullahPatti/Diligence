@@ -21,8 +21,15 @@ export function setAccount(a: Account | null) {
 
 const auth = (): Record<string, string> => { const a = account(); return a ? { Authorization: `Bearer ${a.token}` } : {}; };
 
-/** A link that downloads a file: links can't send headers, so the token rides in the URL. */
-export const dl = (path: string) => { const a = account(); return API + path + (a ? `${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(a.token)}` : ""); };
+/** Download a file. Links can't send the login header, so signed-in users get a one-use, one-minute ticket. */
+export async function download(path: string): Promise<void> {
+  let url = API + path;
+  if (account()) {
+    const { ticket } = await post<{ ticket: string }>("/api/auth/ticket", {});
+    url += `${path.includes("?") ? "&" : "?"}ticket=${encodeURIComponent(ticket)}`;
+  }
+  window.location.href = url;  // the server answers with Content-Disposition: attachment, so the page stays
+}
 
 function expired(res: Response) {
   if (res.status === 401 && account()) { setAccount(null); window.location.href = "/signin?expired=1"; }

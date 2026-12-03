@@ -160,7 +160,7 @@ export default function Landing() {
             <span className="label">For Claude, Cursor and other AI tools</span>
             <h2 className="display" style={{ fontSize: "clamp(38px,4.6vw,60px)", lineHeight: .95, margin: "12px 0 16px" }}>Plug Diligence into your own AI.</h2>
             <p className="muted" style={{ fontSize: 17 }}>
-              The MCP server gives any AI assistant 15 tools: search, company data, comparisons, market movers, the same calculators,
+              The MCP server gives any AI assistant 17 tools: search, company data, comparisons, market movers, the same calculators, memory,
               saved notes, and CSV or Markdown exports written straight to files.
             </p>
           </Reveal>

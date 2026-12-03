@@ -4,5 +4,3 @@ node_modules
 next-env.d.ts
 *.tsbuildinfo
 
-# Commercial fonts: used locally, not licensed for redistribution. Buy web licences before deploying them.
-public/fonts/licensed/
