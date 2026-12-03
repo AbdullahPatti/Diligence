@@ -1,5 +1,6 @@
 from typing import Annotated, TypedDict
 
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, interrupt
 
@@ -12,8 +13,28 @@ from ..tools.metrics import compare, compute_metrics
 
 
 def merge_dicts(old: dict | None, new: dict | None) -> dict:
-    merged = {**(old or {}), **(new or {})}
-    return {k: v for k, v in merged.items() if v is not None}  # None = remove this key
+    """Merge parallel results.
+    - {"__reset__": True, ...} means: forget the old values first
+    - a value of None means: delete that key
+    """
+    new = new or {}
+    result = {} if new.get("__reset__") else dict(old or {})
+    for key, value in new.items():
+        if key == "__reset__":
+            continue
+        if value is None:
+            result.pop(key, None)
+        else:
+            result[key] = value
+    return result
+
+
+def step(label: str, status: str = "running") -> None:
+    """Send a live progress message to whoever is watching the run."""
+    try:
+        get_stream_writer()({"type": "step", "label": label, "status": status})
+    except Exception:
+        pass  # not streaming (e.g. plain ainvoke), so just skip
 
 
 class State(TypedDict, total=False):
@@ -45,26 +66,38 @@ async def guard(state: State) -> dict:
 
 
 async def plan(state: State) -> dict:
+    step("Understanding your question")
     known = await provider.known_symbols()
-    return make_plan(state["question"], known)
+    result = make_plan(state["question"], known)
+    # New question: forget the last question's companies, errors and attempts
+    result.update({
+        "companies": {"__reset__": True},
+        "errors": {"__reset__": True},
+        "attempts": {"__reset__": True},
+    })
+    return result
 
 
 async def fetch_one(payload: dict) -> dict:
     symbol, attempt = payload["symbol"], payload["attempt"]
+    step(f"Fetching {symbol}" + (f" (retry {attempt - 1})" if attempt > 1 else ""))
     try:
         snap = await provider.get_company(symbol)
+        step(f"Fetched {symbol}", "done")
         return {
             "companies": {symbol: snap.model_dump()},
             "errors": {symbol: None},       # clear any old error
             "attempts": {symbol: attempt},
         }
     except DataError as e:
+        step(f"Could not fetch {symbol}", "error")
         return {"errors": {symbol: str(e)}, "attempts": {symbol: attempt}}
 
 async def check(state: State) -> dict:
     return {}
 
 async def analyze(state: State) -> dict:
+    step("Calculating ratios")
     metrics = {
         symbol: compute_metrics(CompanySnapshot.model_validate(data))
         for symbol, data in state.get("companies", {}).items()
