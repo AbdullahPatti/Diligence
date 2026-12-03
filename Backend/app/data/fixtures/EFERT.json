@@ -1,0 +1,6 @@
+{
+    "symbol": "EFERT",
+    "name": "Engro Fertilizers (sample)",
+    "sector": "FERTILIZER",
+    "quote": { "price": 205.0, "pe_ttm": 7.2, "dividend_yield": 12.8 }
+  }
