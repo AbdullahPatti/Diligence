@@ -1,42 +1,47 @@
-import re
 from typing import Annotated, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
 from ..data.provider import DataError, FixtureProvider
+from .guardrails import check_input
+from .planner import make_plan
 
 
-# REDUCER: tells LangGraph how to combine results from parallel branches
 def merge_dicts(old: dict | None, new: dict | None) -> dict:
     return {**(old or {}), **(new or {})}
 
 
 class State(TypedDict, total=False):
     question: str
+    blocked: str | None 
+    intent: str    
     symbols: list[str]
-    companies: Annotated[dict[str, dict], merge_dicts]  # merged, not replaced
+    companies: Annotated[dict[str, dict], merge_dicts]
     errors: Annotated[dict[str, str], merge_dicts]
     answer: str
 
 
-provider = FixtureProvider(delay=1.0)  # 1 second per company, to see parallel speed
+provider = FixtureProvider(delay=1.0)
+
+GLOSSARY = {
+    "p/e": "P/E (price to earnings) = share price / earnings per share. A lower P/E can mean a stock is cheaper compared to its profit.",
+    "dividend": "Dividend yield = yearly dividend / share price, in %. It shows how much cash a share pays you each year.",
+    "eps": "EPS (earnings per share) = profit / number of shares. It shows how much profit each share earned.",
+}
 
 
-async def understand(state: State) -> dict:
-    symbols = re.findall(r"\b[A-Z]{2,8}\b", state["question"])
-    return {"symbols": symbols}
+
+async def guard(state: State) -> dict:
+    return {"blocked": check_input(state["question"])}
 
 
-def fan_out(state: State):
-    """Decide what runs next: one fetch_one per company, all in parallel."""
-    if not state["symbols"]:
-        return "answer"  # nothing to fetch, go straight to the answer
-    return [Send("fetch_one", {"symbol": s}) for s in state["symbols"]]
+async def plan(state: State) -> dict:
+    known = await provider.known_symbols()
+    return make_plan(state["question"], known)
 
 
 async def fetch_one(payload: dict) -> dict:
-    """Fetch ONE company. Gets the Send payload, not the whole state."""
     symbol = payload["symbol"]
     try:
         snap = await provider.get_company(symbol)
@@ -52,19 +57,50 @@ async def answer(state: State) -> dict:
         lines.append(f"{symbol}: price {q['price']}, P/E {q['pe_ttm']}, dividend yield {q['dividend_yield']}%")
     for symbol, err in state.get("errors", {}).items():
         lines.append(f"{symbol}: {err}")
-    if not lines:
-        lines.append("I couldn't find any tickers. Try: Compare FFC and EFERT")
     return {"answer": "\n".join(lines)}
 
 
-builder = StateGraph(State)
-builder.add_node("understand", understand)
-builder.add_node("fetch_one", fetch_one)
-builder.add_node("answer", answer)
+async def explain(state: State) -> dict:
+    q = state["question"].lower()
+    for term, text in GLOSSARY.items():
+        if term in q:
+            return {"answer": text}
+    return {"answer": "I can explain P/E, dividend yield and EPS. Or ask me about a company, like: compare FFC and EFERT."}
 
-builder.add_edge(START, "understand")
-builder.add_conditional_edges("understand", fan_out, ["fetch_one", "answer"])
+
+async def respond(state: State) -> dict:
+    """Polite reply for blocked or off-topic messages."""
+    if state.get("blocked"):
+        return {"answer": state["blocked"]}
+    return {"answer": "I only help with Pakistan Stock Exchange companies: prices, ratios, dividends and comparisons."}
+
+
+
+def after_guard(state: State) -> str:
+    return "respond" if state.get("blocked") else "plan"
+
+
+def after_plan(state: State):
+    intent = state["intent"]
+    if intent in ("compare", "company"):
+        return [Send("fetch_one", {"symbol": s}) for s in state["symbols"]]
+    if intent == "explain":
+        return "explain"
+    return "respond"
+
+
+
+builder = StateGraph(State)
+for name, fn in [("guard", guard), ("plan", plan), ("fetch_one", fetch_one),
+                 ("answer", answer), ("explain", explain), ("respond", respond)]:
+    builder.add_node(name, fn)
+
+builder.add_edge(START, "guard")
+builder.add_conditional_edges("guard", after_guard, ["respond", "plan"])
+builder.add_conditional_edges("plan", after_plan, ["fetch_one", "explain", "respond"])
 builder.add_edge("fetch_one", "answer")
 builder.add_edge("answer", END)
+builder.add_edge("explain", END)
+builder.add_edge("respond", END)
 
 graph = builder.compile()
