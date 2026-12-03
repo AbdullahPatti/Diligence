@@ -6,10 +6,12 @@ from langgraph.types import Send
 from ..data.provider import DataError, FixtureProvider
 from .guardrails import check_input
 from .planner import make_plan
+from ..config import get_settings
 
 
 def merge_dicts(old: dict | None, new: dict | None) -> dict:
-    return {**(old or {}), **(new or {})}
+    merged = {**(old or {}), **(new or {})}
+    return {k: v for k, v in merged.items() if v is not None}  # None = remove this key
 
 
 class State(TypedDict, total=False):
@@ -20,9 +22,10 @@ class State(TypedDict, total=False):
     companies: Annotated[dict[str, dict], merge_dicts]
     errors: Annotated[dict[str, str], merge_dicts]
     answer: str
+    attempts: Annotated[dict[str, int], merge_dicts] 
 
 
-provider = FixtureProvider(delay=1.0)
+provider = FixtureProvider(delay=1.0, fail_first={"EFERT"})
 
 GLOSSARY = {
     "p/e": "P/E (price to earnings) = share price / earnings per share. A lower P/E can mean a stock is cheaper compared to its profit.",
@@ -42,13 +45,19 @@ async def plan(state: State) -> dict:
 
 
 async def fetch_one(payload: dict) -> dict:
-    symbol = payload["symbol"]
+    symbol, attempt = payload["symbol"], payload["attempt"]
     try:
         snap = await provider.get_company(symbol)
-        return {"companies": {symbol: snap.model_dump()}}
+        return {
+            "companies": {symbol: snap.model_dump()},
+            "errors": {symbol: None},       # clear any old error
+            "attempts": {symbol: attempt},
+        }
     except DataError as e:
-        return {"errors": {symbol: str(e)}}
+        return {"errors": {symbol: str(e)}, "attempts": {symbol: attempt}}
 
+async def check(state: State) -> dict:
+    return {}
 
 async def answer(state: State) -> dict:
     lines = []
@@ -83,10 +92,21 @@ def after_guard(state: State) -> str:
 def after_plan(state: State):
     intent = state["intent"]
     if intent in ("compare", "company"):
-        return [Send("fetch_one", {"symbol": s}) for s in state["symbols"]]
+        return [Send("fetch_one", {"symbol": s, "attempt": 1}) for s in state["symbols"]]
     if intent == "explain":
         return "explain"
     return "respond"
+
+def after_check(state: State):
+    """Retry companies that failed and still have tries left. Otherwise, move on."""
+    max_tries = get_settings().max_fetch_attempts
+    companies = state.get("companies", {})
+    attempts = state.get("attempts", {})
+
+    retry = [s for s in state["symbols"] if s not in companies and attempts.get(s, 0) < max_tries]
+    if retry:
+        return [Send("fetch_one", {"symbol": s, "attempt": attempts[s] + 1}) for s in retry]
+    return "answer"
 
 
 
@@ -98,7 +118,9 @@ for name, fn in [("guard", guard), ("plan", plan), ("fetch_one", fetch_one),
 builder.add_edge(START, "guard")
 builder.add_conditional_edges("guard", after_guard, ["respond", "plan"])
 builder.add_conditional_edges("plan", after_plan, ["fetch_one", "explain", "respond"])
-builder.add_edge("fetch_one", "answer")
+builder.add_node("check", check)
+builder.add_edge("fetch_one", "check")
+builder.add_conditional_edges("check", after_check, ["fetch_one", "answer"])
 builder.add_edge("answer", END)
 builder.add_edge("explain", END)
 builder.add_edge("respond", END)

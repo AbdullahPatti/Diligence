@@ -14,14 +14,20 @@ class DataError(Exception):
 class FixtureProvider:
     """Loads fake company data from JSON files."""
 
-    def __init__(self, directory: Path = FIXTURE_DIR, delay: float = 0.0):
+    def __init__(self, directory: Path = FIXTURE_DIR, delay: float = 0.0, fail_first: set[str] | None = None):
         self.directory = directory
         self.delay = delay
+        self.fail_first = fail_first or set()
+        self._already_failed: set[str] = set()
 
     async def get_company(self, symbol: str) -> CompanySnapshot:
         if self.delay:
             await asyncio.sleep(self.delay)
-        path = self.directory / f"{symbol.upper()}.json"
+        symbol = symbol.upper()
+        if symbol in self.fail_first and symbol not in self._already_failed:
+            self._already_failed.add(symbol)
+            raise DataError(f"{symbol}: timeout (simulated)")
+        path = self.directory / f"{symbol}.json"
         if not path.exists():
             raise DataError(f"No data for {symbol}")
         raw = json.loads(path.read_text())
