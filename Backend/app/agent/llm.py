@@ -13,7 +13,6 @@ def get_llm():
         return None
     return ChatGoogleGenerativeAI(
         model=s.llm_model,
-        temperature=0.2,
         google_api_key=s.google_api_key,
         max_retries=1,  # one quick retry, then give up and use the rule planner
         timeout=20,     # seconds; never let one call hang the whole agent
