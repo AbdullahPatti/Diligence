@@ -86,9 +86,14 @@ GLOSSARY = {
 
 def data_block(state: State) -> str:
     """Everything Gemini is allowed to use, as JSON."""
+    years = {
+        sym: (data.get("annual") or [{}])[0].get("label")
+        for sym, data in state["companies"].items()
+    }
     return json.dumps({
         "focus": state.get("focus") or "overall",
         "metrics": state["metrics"],
+        "results_year": years,  # e.g. FFC: 2025, LUCK: 2026 (different year ends)
         "leaders": {r["label"]: r["leader"] for r in state["comparison"] if r["leader"]},
         "could_not_fetch": state.get("errors", {}),
     }, indent=1)
