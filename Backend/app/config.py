@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     max_fetch_attempts: int = 2
     max_report_rewrites: int = 1
 
+    daily_question_limit: int = 20  # per user; protects the Gemini bill from spam
+
     frontend_origins: str = "http://localhost:3000"  # comma-separated, e.g. your Vercel URL
 
 

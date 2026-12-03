@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from functools import lru_cache
 
-from sqlalchemy import Boolean, Column, DateTime, MetaData, String, Table, create_engine, delete, select, text, update
+from sqlalchemy import Boolean, Column, Date, Integer, DateTime, MetaData, String, Table, create_engine, delete, select, text, update
 
 from ..config import get_settings
 
@@ -36,6 +36,14 @@ alerts = Table(
     Column("url", String(300)),
     Column("seen", Boolean, nullable=False, default=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+
+usage = Table(
+    "usage", metadata,
+    Column("user_id", String(64), primary_key=True),
+    Column("day", Date, primary_key=True),
+    Column("questions", Integer, nullable=False, default=0),
 )
 
 
@@ -108,6 +116,24 @@ class Store:
             for user_id, symbol in c.execute(select(watchlist.c.user_id, watchlist.c.symbol)):
                 out.setdefault(symbol, []).append(user_id)
         return out
+
+    # ----- daily limit -----
+
+    def use_question(self, user_id: str, limit: int) -> bool:
+        """Count one question for today. False if the user has already reached the limit."""
+        today = now().date()
+        with self.engine.begin() as c:
+            row = c.execute(
+                select(usage.c.questions).where(usage.c.user_id == user_id, usage.c.day == today).with_for_update()
+            ).first()
+            if row and row[0] >= limit:
+                return False
+            if row:
+                c.execute(update(usage).where(usage.c.user_id == user_id, usage.c.day == today)
+                          .values(questions=usage.c.questions + 1))
+            else:
+                c.execute(usage.insert().values(user_id=user_id, day=today, questions=1))
+        return True
 
     # ----- alerts -----
 

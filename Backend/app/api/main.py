@@ -127,6 +127,9 @@ async def chat(body: ChatIn):
         check_owner(thread_id, body.user_id)
         if await pending_approval(thread_id):
             raise HTTPException(409, "Answer the pending approval first")
+    limit = get_settings().daily_question_limit
+    if not await asyncio.to_thread(get_store().use_question, body.user_id, limit):
+        raise HTTPException(429, f"You've asked {limit} questions today, the daily limit. It resets at midnight UTC.")
     get_store().save_thread(thread_id, body.user_id, body.message)  # first message becomes the title
     inp = {"question": body.message, "user_id": body.user_id}
     return EventSourceResponse(run(inp, thread_id, body.user_id))
