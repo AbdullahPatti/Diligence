@@ -229,8 +229,11 @@ async def company(symbol: str):
     symbol = symbol.upper()
     if not SYMBOL_RE.match(symbol):
         raise HTTPException(400, "Invalid symbol")
+    from ..data.synced import NotSyncedYet
     try:
         snap = await get_provider().get_company(symbol)
+    except NotSyncedYet as e:
+        raise HTTPException(503, str(e), headers={"Retry-After": "900"})
     except Exception:
         raise HTTPException(404, f"Could not load {symbol}")
     return snap.model_dump(mode="json")

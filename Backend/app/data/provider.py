@@ -224,4 +224,8 @@ def get_provider():
     """Fixture or live data, depending on DATA_MODE in .env."""
     from ..config import get_settings
 
-    return LiveProvider() if get_settings().data_mode == "live" else FixtureProvider()
+    mode = get_settings().data_mode
+    if mode == "synced":
+        from .synced import SyncedProvider
+        return SyncedProvider()
+    return LiveProvider() if mode == "live" else FixtureProvider()

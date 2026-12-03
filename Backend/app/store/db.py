@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from functools import lru_cache
 
-from sqlalchemy import Boolean, Column, Date, Integer, DateTime, MetaData, String, Table, create_engine, delete, select, text, update
+from sqlalchemy import JSON, Boolean, Column, Date, Integer, DateTime, MetaData, String, Table, create_engine, delete, select, text, update
 
 from ..config import get_settings
 
@@ -87,6 +87,19 @@ reset_tokens = Table(
     Column("token_hash", String(64), primary_key=True),
     Column("user_id", String(64), nullable=False),
     Column("expires_at", DateTime(timezone=True), nullable=False),
+)
+
+snapshots = Table(
+    "snapshots", metadata,
+    Column("key", String(80), primary_key=True),   # market | companies | company:FFC | prices:FFC
+    Column("data", JSON, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+sync_wants = Table(
+    "sync_wants", metadata,
+    Column("symbol", String(16), primary_key=True),  # asked for, not synced yet: the next sync fetches it
+    Column("requested_at", DateTime(timezone=True), nullable=False),
 )
 
 SESSION_DAYS = 30
@@ -221,6 +234,37 @@ class Store:
         ).returning(usage.c.questions)
         with self.engine.begin() as c:
             return c.execute(stmt).first() is not None  # no row back = the limit was already reached
+
+    # ----- PSX snapshots (DATA_MODE=synced) -----
+
+    def put_snapshot(self, key: str, data) -> None:
+        from sqlalchemy.dialects.postgresql import insert
+        stmt = insert(snapshots).values(key=key, data=data, updated_at=now())
+        with self.engine.begin() as c:
+            c.execute(stmt.on_conflict_do_update(index_elements=[snapshots.c.key], set_={"data": data, "updated_at": now()}))
+
+    def get_snapshot(self, key: str):
+        with self.engine.connect() as c:
+            row = c.execute(select(snapshots.c.data).where(snapshots.c.key == key)).first()
+            return row[0] if row else None
+
+    def snapshot_times(self, prefix: str) -> dict[str, datetime]:
+        with self.engine.connect() as c:
+            rows = c.execute(select(snapshots.c.key, snapshots.c.updated_at).where(snapshots.c.key.startswith(prefix)))
+            return {k.removeprefix(prefix): t for k, t in rows}
+
+    def want(self, symbol: str) -> None:
+        from sqlalchemy.dialects.postgresql import insert
+        with self.engine.begin() as c:
+            c.execute(insert(sync_wants).values(symbol=symbol, requested_at=now()).on_conflict_do_nothing())
+
+    def wanted(self) -> list[str]:
+        with self.engine.connect() as c:
+            return [r[0] for r in c.execute(select(sync_wants.c.symbol))]
+
+    def unwant(self, symbol: str) -> None:
+        with self.engine.begin() as c:
+            c.execute(delete(sync_wants).where(sync_wants.c.symbol == symbol))
 
     # ----- accounts -----
 

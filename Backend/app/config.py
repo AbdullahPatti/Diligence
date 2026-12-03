@@ -19,7 +19,8 @@ class Settings(BaseSettings):
     email_from: str = "Diligence <onboarding@resend.dev>"
     app_url: str = "http://localhost:3000"   # where reset links point (your Vercel address once deployed)
     groq_model: str = "openai/gpt-oss-120b"  # backup when Gemini fails; change in .env if Groq retires it
-    data_mode: Literal["live", "fixture"] = "fixture"
+    data_mode: Literal["live", "fixture", "synced"] = "fixture"  # synced: read PSX snapshots from the DB
+    sync_database_url: str = ""  # where `python -m app.jobs.sync` writes (Supabase); defaults to DATABASE_URL
 
     database_url: str = "postgresql://diligence:diligence@localhost:5433/diligence"
 
