@@ -8,7 +8,8 @@ from langgraph.types import Send, interrupt
 
 from ..data.provider import DataError, FixtureProvider
 from .guardrails import check_input
-from .planner import make_plan
+from .llm import get_llm
+from .planner import llm_plan, make_plan
 from ..config import get_settings
 from ..data.models import CompanySnapshot
 from ..tools.metrics import compare, compute_metrics
@@ -50,6 +51,7 @@ class State(TypedDict, total=False):
     blocked: str | None 
     intent: str    
     symbols: list[str]
+    focus: str
     companies: Annotated[dict[str, dict], merge_dicts]
     errors: Annotated[dict[str, str], merge_dicts]
     answer: str
@@ -80,7 +82,12 @@ async def guard(state: State) -> dict:
 async def plan(state: State) -> dict:
     step("Understanding your question")
     known = await provider.known_symbols()
-    result = make_plan(state["question"], known)
+    llm = get_llm()
+    if llm:
+        # state["symbols"] still holds the previous question's tickers here
+        result = await llm_plan(llm, state["question"], known, state.get("symbols", []))
+    else:
+        result = make_plan(state["question"], known)
     # New question: forget the last question's companies, errors and attempts
     result.update({
         "companies": {"__reset__": True},
