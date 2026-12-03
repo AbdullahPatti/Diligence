@@ -1,0 +1,30 @@
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from dotenv import load_dotenv
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
+load_dotenv(ENV_FILE)
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore")
+
+    google_api_key: str = ""
+    llm_model: str = "gemini-3.7-flash"
+    data_mode: Literal["live", "fixture"] = "fixture"
+
+    database_url: str = "postgresql://diligence:diligence@localhost:5433/diligence"
+
+    langsmith_tracing: bool = False
+    langsmith_project: str = "diligence"
+
+    max_companies: int = 6
+    max_fetch_attempts: int = 2
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
