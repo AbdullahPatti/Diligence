@@ -1,6 +1,8 @@
 from typing import Annotated, TypedDict
 
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langgraph.config import get_stream_writer
+from langgraph.graph.message import add_messages
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, interrupt
 
@@ -10,6 +12,7 @@ from .planner import make_plan
 from ..config import get_settings
 from ..data.models import CompanySnapshot
 from ..tools.metrics import compare, compute_metrics
+from ..store.db import get_store
 
 
 def merge_dicts(old: dict | None, new: dict | None) -> dict:
@@ -37,6 +40,11 @@ def step(label: str, status: str = "running") -> None:
         pass  # not streaming (e.g. plain ainvoke), so just skip
 
 
+def reply(text: str) -> dict:
+    """Return the answer AND add it to the chat history."""
+    return {"answer": text, "messages": [AIMessage(content=text)]}
+
+
 class State(TypedDict, total=False):
     question: str
     blocked: str | None 
@@ -48,7 +56,8 @@ class State(TypedDict, total=False):
     attempts: Annotated[dict[str, int], merge_dicts]
     metrics: dict
     comparison: list
-    watchlist: list[str]
+    user_id: str
+    messages: Annotated[list[AnyMessage], add_messages]  # full chat history
 
 
 provider = FixtureProvider(delay=1.0, fail_first={"EFERT"})
@@ -62,7 +71,10 @@ GLOSSARY = {
 
 
 async def guard(state: State) -> dict:
-    return {"blocked": check_input(state["question"])}
+    return {
+        "blocked": check_input(state["question"]),
+        "messages": [HumanMessage(content=state["question"])],
+    }
 
 
 async def plan(state: State) -> dict:
@@ -113,15 +125,15 @@ async def answer(state: State) -> dict:
         lines.append(f"{row['label']}: {values}{leader}")
     for symbol, err in state.get("errors", {}).items():
         lines.append(f"{symbol}: {err}")
-    return {"answer": "\n".join(lines)}
+    return reply("\n".join(lines))
 
 
 async def explain(state: State) -> dict:
     q = state["question"].lower()
     for term, text in GLOSSARY.items():
         if term in q:
-            return {"answer": text}
-    return {"answer": "I can explain P/E, dividend yield and EPS. Or ask me about a company, like: compare FFC and EFERT."}
+            return reply(text)
+    return reply("I can explain P/E, dividend yield and EPS. Or ask me about a company, like: compare FFC and EFERT.")
 
 
 async def confirm(state: State) -> dict:
@@ -136,16 +148,19 @@ async def confirm(state: State) -> dict:
     })
 
     if decision == "approve":
-        new_list = sorted(set(state.get("watchlist", [])) | set(symbols))
-        return {"watchlist": new_list, "answer": f"Added {', '.join(symbols)}. Your watchlist: {', '.join(new_list)}"}
-    return {"answer": "Okay, I did not change your watchlist."}
+        store = get_store()
+        added = store.add_to_watchlist(state["user_id"], symbols)  # DB write AFTER interrupt()
+        current = store.get_watchlist(state["user_id"])
+        text = f"Added {', '.join(added)}." if added else "Those are already on your watchlist."
+        return reply(f"{text} Your watchlist: {', '.join(current)}")
+    return reply("Okay, I did not change your watchlist.")
 
 
 async def respond(state: State) -> dict:
     """Polite reply for blocked or off-topic messages."""
     if state.get("blocked"):
-        return {"answer": state["blocked"]}
-    return {"answer": "I only help with Pakistan Stock Exchange companies: prices, ratios, dividends and comparisons."}
+        return reply(state["blocked"])
+    return reply("I only help with Pakistan Stock Exchange companies: prices, ratios, dividends and comparisons.")
 
 
 

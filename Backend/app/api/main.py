@@ -1,9 +1,13 @@
+import asyncio
 import json
 import logging
+import re
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import JSONResponse
+from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
@@ -11,6 +15,7 @@ from sse_starlette.sse import EventSourceResponse
 from ..agent.checkpoint import open_checkpointer
 from ..agent.graph import build
 from ..config import get_settings
+from ..store.db import get_store
 
 logger = logging.getLogger("diligence")
 
@@ -30,11 +35,13 @@ app = FastAPI(title="Diligence API", lifespan=lifespan)
 # ---------- request bodies ----------
 
 class ChatIn(BaseModel):
+    user_id: str
     message: str = Field(min_length=1, max_length=2000)
     thread_id: str | None = None  # empty = start a new chat
 
 
 class ResumeIn(BaseModel):
+    user_id: str
     decision: str = Field(pattern="^(approve|reject)$")
 
 
@@ -44,25 +51,41 @@ def event(kind: str, data: dict) -> dict:
     return {"event": kind, "data": json.dumps(data, default=str)}
 
 
-def config_for(thread_id: str) -> dict:
-    return {"configurable": {"thread_id": thread_id}, "metadata": {"thread_id": thread_id}}
+USER_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
+
+
+def check_user(user_id: str) -> None:
+    if not USER_ID_RE.match(user_id):
+        raise HTTPException(400, "Invalid user_id")
+
+
+def check_owner(thread_id: str, user_id: str) -> None:
+    owner = get_store().thread_owner(thread_id)
+    if owner is None:
+        raise HTTPException(404, "Chat not found")
+    if owner != user_id:
+        raise HTTPException(403, "Not your chat")
+
+
+def config_for(thread_id: str, user_id: str) -> dict:
+    return {"configurable": {"thread_id": thread_id}, "metadata": {"thread_id": thread_id, "user_id": user_id}}
 
 
 async def pending_approval(thread_id: str) -> dict | None:
     """Is this chat paused, waiting for a yes or no?"""
-    state = await app.state.graph.aget_state(config_for(thread_id))
+    state = await app.state.graph.aget_state({"configurable": {"thread_id": thread_id}})
     for task in state.tasks:
         for intr in task.interrupts:
             return intr.value
     return None
 
 
-async def run(inp, thread_id: str):
+async def run(inp, thread_id: str, user_id: str):
     """Run the graph and turn its events into SSE messages."""
     yield event("thread", {"thread_id": thread_id})
     try:
         async for mode, chunk in app.state.graph.astream(
-            inp, config_for(thread_id), stream_mode=["custom", "updates"]
+            inp, config_for(thread_id, user_id), stream_mode=["custom", "updates"]
         ):
             if mode == "custom":
                 yield event(chunk.pop("type"), chunk)  # e.g. "step"
@@ -82,19 +105,67 @@ async def run(inp, thread_id: str):
 
 @app.post("/api/chat")
 async def chat(body: ChatIn):
+    check_user(body.user_id)
     thread_id = body.thread_id or uuid.uuid4().hex
-    if body.thread_id and await pending_approval(thread_id):
-        raise HTTPException(409, "Answer the pending approval first")
-    return EventSourceResponse(run({"question": body.message}, thread_id))
+    if body.thread_id:
+        check_owner(thread_id, body.user_id)
+        if await pending_approval(thread_id):
+            raise HTTPException(409, "Answer the pending approval first")
+    get_store().save_thread(thread_id, body.user_id, body.message)  # first message becomes the title
+    inp = {"question": body.message, "user_id": body.user_id}
+    return EventSourceResponse(run(inp, thread_id, body.user_id))
 
 
 @app.post("/api/chat/{thread_id}/resume")
 async def resume(thread_id: str, body: ResumeIn):
+    check_user(body.user_id)
+    check_owner(thread_id, body.user_id)
     if not await pending_approval(thread_id):
         raise HTTPException(409, "Nothing is waiting for approval")
-    return EventSourceResponse(run(Command(resume=body.decision), thread_id))
+    return EventSourceResponse(run(Command(resume=body.decision), thread_id, body.user_id))
+
+
+@app.get("/api/threads")
+async def list_threads(user_id: str = Query(...)):
+    check_user(user_id)
+    return await asyncio.to_thread(get_store().list_threads, user_id)
+
+
+@app.get("/api/threads/{thread_id}")
+async def get_thread(thread_id: str, user_id: str = Query(...)):
+    check_user(user_id)
+    check_owner(thread_id, user_id)
+    state = await app.state.graph.aget_state({"configurable": {"thread_id": thread_id}})
+    messages = []
+    for m in state.values.get("messages", []):
+        role = "user" if isinstance(m, HumanMessage) else "assistant"
+        messages.append({"role": role, "content": m.content})
+    return {"thread_id": thread_id, "messages": messages, "pending_approval": await pending_approval(thread_id)}
+
+
+@app.get("/api/watchlist")
+async def get_watchlist(user_id: str = Query(...)):
+    check_user(user_id)
+    return {"symbols": get_store().get_watchlist(user_id)}
+
+
+@app.delete("/api/watchlist/{symbol}")
+async def remove_from_watchlist(symbol: str, user_id: str = Query(...)):
+    check_user(user_id)
+    get_store().remove_from_watchlist(user_id, symbol.upper())
+    return {"symbols": get_store().get_watchlist(user_id)}
 
 
 @app.get("/health")
 async def health():
     return {"ok": True}
+
+
+@app.get("/health/db")
+async def health_db():
+    """For the uptime monitor. Same lesson as TaxChronos: keeps the database awake."""
+    try:
+        await asyncio.wait_for(asyncio.to_thread(get_store().ping), timeout=3)
+        return {"ok": True, "database": "ok"}
+    except Exception:
+        return JSONResponse(status_code=503, content={"ok": False, "database": "unreachable"})

@@ -1,0 +1,93 @@
+"""App tables: chats (threads) and watchlists. LangGraph keeps its own tables separately."""
+
+from datetime import datetime, timezone
+from functools import lru_cache
+
+from sqlalchemy import Column, DateTime, MetaData, String, Table, create_engine, delete, select, text, update
+
+from ..config import get_settings
+
+metadata = MetaData()
+
+threads = Table(
+    "threads", metadata,
+    Column("id", String(64), primary_key=True),
+    Column("user_id", String(64), index=True, nullable=False),
+    Column("title", String(200), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+watchlist = Table(
+    "watchlist", metadata,
+    Column("user_id", String(64), primary_key=True),
+    Column("symbol", String(16), primary_key=True),  # two-column key: one row per user per stock
+    Column("added_at", DateTime(timezone=True), nullable=False),
+)
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Store:
+    def __init__(self, url: str):
+        # SQLAlchemy needs to know which driver to use: psycopg
+        url = "postgresql+psycopg://" + url.split("://", 1)[1]
+        self.engine = create_engine(url, pool_pre_ping=True)
+        metadata.create_all(self.engine)  # creates the tables if they don't exist
+
+    def ping(self) -> None:
+        with self.engine.connect() as c:
+            c.execute(text("SELECT 1"))
+
+    # ----- chats -----
+
+    def save_thread(self, thread_id: str, user_id: str, title: str) -> None:
+        with self.engine.begin() as c:  # begin() = commit automatically at the end
+            exists = c.execute(select(threads.c.id).where(threads.c.id == thread_id)).first()
+            if exists:
+                c.execute(update(threads).where(threads.c.id == thread_id).values(updated_at=now()))
+            else:
+                c.execute(threads.insert().values(
+                    id=thread_id, user_id=user_id, title=title[:200], created_at=now(), updated_at=now()
+                ))
+
+    def list_threads(self, user_id: str) -> list[dict]:
+        with self.engine.connect() as c:
+            rows = c.execute(
+                select(threads).where(threads.c.user_id == user_id).order_by(threads.c.updated_at.desc()).limit(50)
+            ).mappings()
+            return [dict(r) for r in rows]
+
+    def thread_owner(self, thread_id: str) -> str | None:
+        with self.engine.connect() as c:
+            row = c.execute(select(threads.c.user_id).where(threads.c.id == thread_id)).first()
+            return row[0] if row else None
+
+    # ----- watchlist -----
+
+    def get_watchlist(self, user_id: str) -> list[str]:
+        with self.engine.connect() as c:
+            rows = c.execute(
+                select(watchlist.c.symbol).where(watchlist.c.user_id == user_id).order_by(watchlist.c.added_at)
+            )
+            return [r[0] for r in rows]
+
+    def add_to_watchlist(self, user_id: str, symbols: list[str]) -> list[str]:
+        """Add only the stocks not already there. Returns what was actually added."""
+        current = set(self.get_watchlist(user_id))
+        new = [s for s in symbols if s not in current]
+        if new:
+            with self.engine.begin() as c:
+                c.execute(watchlist.insert(), [{"user_id": user_id, "symbol": s, "added_at": now()} for s in new])
+        return new
+
+    def remove_from_watchlist(self, user_id: str, symbol: str) -> None:
+        with self.engine.begin() as c:
+            c.execute(delete(watchlist).where(watchlist.c.user_id == user_id, watchlist.c.symbol == symbol))
+
+
+@lru_cache
+def get_store() -> Store:
+    return Store(get_settings().database_url)
