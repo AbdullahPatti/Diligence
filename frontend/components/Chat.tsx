@@ -1,21 +1,24 @@
 "use client";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getJSON, stream, userId, StreamEvent } from "@/lib/api";
+import Link from "next/link";
+import { account, copy, dl, getJSON, saveNote, send, stream, userId, StreamEvent } from "@/lib/api";
 import Markdown from "./Markdown";
 import ReportCard, { Report } from "./ReportCard";
-import { refreshSidebar } from "./Sidebar";
 import { Check, Chevron, Cross, Send } from "./Icons";
 
 type Step = { label: string; status: "running" | "done" | "error" };
 type Ask = { action: "add_to_watchlist" | "choose_company"; message: string; symbols?: string[]; options?: { symbol: string; name: string }[]; answered?: string };
-type Turn = { question: string; steps: Step[]; text: string; report?: Report; ask?: Ask; error?: string; busy: boolean; showSteps?: boolean };
+type Tool = { name: string; label: string; args: Record<string, any>; result: Record<string, any> };
+type Turn = { question: string; steps: Step[]; text: string; report?: Report; ask?: Ask; tools?: Tool[]; error?: string; busy: boolean; showSteps?: boolean; saved?: boolean };
+type Thread = { id: string; title: string; updated_at: string };
 
 const SUGGESTIONS = [
-  { kind: "Compare", text: "How do Fauji Fertilizer and Engro Fertilizers compare on dividends?" },
-  { kind: "One company", text: "How is Lucky Cement doing?" },
-  { kind: "Learn", text: "What does a P/E ratio tell me?" },
-  { kind: "Watchlist", text: "Add Meezan Bank to my watchlist" },
+  { kind: "Compare", icon: "⇄", bg: "var(--forest-soft)", text: "How do Fauji Fertilizer and Engro Fertilizers compare on dividends?" },
+  { kind: "Calculate", icon: "÷", bg: "var(--sun-soft)", text: "If I put Rs 100,000 into Meezan Bank, how much would I get in dividends a year?" },
+  { kind: "One company", icon: "◎", bg: "var(--coral-soft)", text: "How is Lucky Cement doing?" },
+  { kind: "Learn", icon: "?", bg: "var(--ivory-2)", text: "What does a P/E ratio tell me?" },
+  { kind: "Watchlist", icon: "★", bg: "var(--sun-soft)", text: "Add Systems Limited to my watchlist" },
 ];
 
 export default function Chat() {
@@ -24,6 +27,13 @@ export default function Chat() {
   const urlThread = params.get("c");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState("");
+  const [threads, setThreads] = useState<Thread[]>([]);
+  const [me, setMe] = useState<string | null>(null);  // first name when signed in
+  const [copied, setCopied] = useState<number | null>(null);
+  const asked = useRef<string | null>(null);  // the ?q= we already sent (effects can run twice in dev)
+  useEffect(() => { setMe(account()?.user.name.split(" ")[0] || null); }, []);
+  const loadThreads = useCallback(() => { getJSON<Thread[]>(`/api/threads?user_id=${userId()}`).then(setThreads).catch(() => {}); }, []);
+  useEffect(loadThreads, [loadThreads]);
   const thread = useRef<string | null>(null);  // the chat we are streaming into
   const bottom = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -58,7 +68,7 @@ export default function Chat() {
       case "thread":
         if (thread.current !== e.data.thread_id) {
           thread.current = e.data.thread_id;
-          router.replace(`/?c=${e.data.thread_id}`, { scroll: false });
+          router.replace(`/research?c=${e.data.thread_id}`, { scroll: false });
         }
         break;
       case "step":
@@ -77,6 +87,9 @@ export default function Chat() {
       case "answer":
         update((t) => ({ ...t, text: e.data.text }));
         break;
+      case "tool":
+        update((t) => ({ ...t, tools: [...(t.tools || []), e.data] }));
+        break;
       case "approval":
         update((t) => ({ ...t, ask: e.data }));
         break;
@@ -93,7 +106,7 @@ export default function Chat() {
       update((t) => ({ ...t, error: err.message }));
     }
     update((t) => ({ ...t, busy: false }));
-    refreshSidebar();
+    loadThreads();
   };
 
   const ask = (question: string) => {
@@ -112,9 +125,26 @@ export default function Chat() {
   // "Research this company" on a company page arrives as ?q=...
   const q = params.get("q");
   useEffect(() => {
-    if (q && !urlThread) { router.replace("/"); ask(q); }
+    if (q && !urlThread && asked.current !== q) { asked.current = q; router.replace("/research"); ask(q); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q]);
+
+  const save = async (i: number) => {
+    const t = turns[i];
+    const symbols = t.report ? Object.keys(t.report.companies) : [];
+    await saveNote(t.question.slice(0, 200), t.text, symbols).catch(() => {});
+    setTurns((ts) => ts.map((x, j) => (j === i ? { ...x, saved: true } : x)));
+  };
+
+  const doCopy = async (i: number) => {
+    if (await copy(turns[i].text)) { setCopied(i); setTimeout(() => setCopied(null), 1600); }
+  };
+
+  const removeThread = async (id: string) => {
+    await send(`/api/threads/${id}?user_id=${userId()}`, "DELETE").catch(() => {});
+    if (urlThread === id) router.push("/research");
+    loadThreads();
+  };
 
   const grow = () => {
     const el = box.current;
@@ -122,19 +152,39 @@ export default function Chat() {
   };
 
   return (
-    <>
+    <div className="research">
+      <aside className="rail">
+        <button className="btn btn-primary btn-sm" style={{ width: "100%", marginBottom: 18 }} onClick={() => router.push("/research")}>+ New research</button>
+        <span className="label" style={{ padding: "0 12px" }}>Recent</span>
+        <div style={{ marginTop: 8 }}>
+          {threads.length === 0 && <p className="muted" style={{ fontSize: 13, padding: "0 12px" }}>Your questions will appear here.</p>}
+          {threads.slice(0, 40).map((t, i) => (
+            <div key={t.id} className="rail-row">
+              <Link href={`/research?c=${t.id}`} title={t.title} className={`rail-item ${urlThread === t.id ? "on" : ""}`} style={{ animationDelay: `${Math.min(i, 12) * 25}ms` }}>{t.title}</Link>
+              <button className="rail-del" aria-label={`Delete "${t.title}"`} onClick={() => removeThread(t.id)}>×</button>
+            </div>
+          ))}
+        </div>
+        {!me && (
+          <div className="guest-note">
+            You're browsing as a guest. <Link href="/signin?mode=up&next=/research" className="linkish" style={{ color: "inherit" }}>Create an account</Link> to keep your history on every device and let Diligence remember you.
+          </div>
+        )}
+      </aside>
+
       <div className="chat">
         {turns.length === 0 && (
-          <div className="welcome">
-            <p className="eyebrow">Live Pakistan Stock Exchange data</p>
-            <h1>Understand a company <em>before</em> you trust it.</h1>
-            <p>Ask in your own words. Diligence reads the exchange’s filings, checks every number, and explains what matters in plain English.</p>
-            <div className="suggestions">
+          <div className="chat-welcome">
+            <span className="label">Research</span>
+            <h1>{me ? <>Hi {me}. What do you want to <span className="script">know</span>?</> : <>What do you want to <span className="script">know</span>?</>}</h1>
+            <p>Ask in your own words. Diligence reads PSX filings, runs the maths with real calculators, and checks every number before you see it.</p>
+            {threads.length > 0 && <Link href="/library?tab=history" className="btn btn-ghost btn-sm show-sm" style={{ marginBottom: 16 }}>Your past chats ({threads.length}) →</Link>}
+            <div className="prompts">
               {SUGGESTIONS.map((s, i) => (
-                <button key={s.text} className="suggestion" style={{ animationDelay: `${150 + i * 70}ms` }} onClick={() => ask(s.text)}>
-                  <span className="suggestion-kind">{s.kind}</span>
-                  <span className="suggestion-text">{s.text}</span>
-                  <span className="suggestion-arrow">→</span>
+                <button key={s.text} className="prompt" style={{ animationDelay: `${150 + i * 70}ms` }} onClick={() => ask(s.text)}>
+                  <span className="prompt-icon" style={{ background: s.bg }}>{s.icon}</span>
+                  <span className="prompt-text"><span className="prompt-kind">{s.kind}</span>{s.text}</span>
+                  <span className="arrow">→</span>
                 </button>
               ))}
             </div>
@@ -143,36 +193,68 @@ export default function Chat() {
 
         {turns.map((t, i) => (
           <div className="turn" key={i}>
-            {t.question && <div className="you"><span className="you-label">You asked</span><div className="you-bubble">{t.question}</div></div>}
+            {t.question && <><span className="label">You asked</span><h2 className="q">{t.question}</h2></>}
             {t.ask?.answered && <AskCard ask={t.ask} onAnswer={answer} />}
             <Steps turn={t} toggle={() => setTurns((ts) => ts.map((x, j) => (j === i ? { ...x, showSteps: !x.showSteps } : x)))} />
+            {t.tools?.map((tool, k) => <ToolCard key={k} tool={tool} />)}
             {t.text && <Markdown text={t.text} typing={t.busy && !t.ask} />}
             {t.report && !t.busy && <ReportCard report={t.report} />}
             {t.ask && !t.ask.answered && <AskCard ask={t.ask} onAnswer={answer} />}
             {t.error && <div className="error-box">{t.error}</div>}
+            {!t.busy && t.text && t.question && (
+              <div className="answer-actions">
+                <button className="btn btn-ghost btn-sm" onClick={() => doCopy(i)}>{copied === i ? "Copied ✓" : "Copy"}</button>
+                <button className="btn btn-ghost btn-sm" onClick={() => save(i)} disabled={t.saved}>{t.saved ? "Saved to Library ✓" : "Save as note"}</button>
+                {i === turns.length - 1 && thread.current && <a className="btn btn-ghost btn-sm" href={dl(`/api/export/chat/${thread.current}.md?user_id=${userId()}`)}>Export chat ↓</a>}
+                {t.report && Object.keys(t.report.companies).length > 1 && <>
+                  <Link className="btn btn-ghost btn-sm" href={`/compare?s=${Object.keys(t.report.companies).join(",")}`}>Open in Compare</Link>
+                  <a className="btn btn-ghost btn-sm" href={dl(`/api/export/compare.csv?symbols=${Object.keys(t.report.companies).join(",")}`)}>CSV ↓</a>
+                </>}
+                {t.report && Object.keys(t.report.companies).length === 1 && <Link className="btn btn-ghost btn-sm" href={`/company/${Object.keys(t.report.companies)[0]}`}>Charts and news →</Link>}
+              </div>
+            )}
           </div>
         ))}
         <div ref={bottom} />
       </div>
 
       <div className="composer-wrap">
-        <form className="composer" onSubmit={(e) => { e.preventDefault(); ask(input); }}>
-          <textarea
-            ref={box}
-            rows={1}
-            value={input}
-            maxLength={2000}
-            placeholder={waiting ? "Answer the question above first" : "Ask about a company, e.g. “Is Meezan Bank growing?”"}
-            disabled={waiting}
-            onChange={(e) => { setInput(e.target.value); grow(); }}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(input); } }}
-            aria-label="Your question"
-          />
-          <button className="send" type="submit" disabled={!input.trim() || busy || waiting} aria-label="Send"><Send /></button>
-        </form>
-        <p className="composer-note">Research, not advice. Diligence never tells you to buy or sell.</p>
+        <div className="composer-inner">
+          <div />
+          <div className="composer-col">
+            <form className="composer" onSubmit={(e) => { e.preventDefault(); ask(input); }}>
+              <textarea
+                ref={box}
+                rows={1}
+                value={input}
+                maxLength={2000}
+                placeholder={waiting ? "Answer the question above first" : "Ask about a company, or “what would Rs 50,000 in OGDC pay me?”"}
+                disabled={waiting}
+                onChange={(e) => { setInput(e.target.value); grow(); }}
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(input); } }}
+                aria-label="Your question"
+              />
+              <button className="send" type="submit" disabled={!input.trim() || busy || waiting} aria-label="Send"><Send /></button>
+            </form>
+            <p className="composer-note">Research, not advice. Diligence never tells you to buy or sell.</p>
+          </div>
+        </div>
       </div>
-    </>
+    </div>
+  );
+}
+
+function ToolCard({ tool }: { tool: Tool }) {
+  const shown = Object.entries(tool.result).filter(([, v]) => typeof v === "number" || (typeof v === "string" && v.length < 40));
+  return (
+    <div className="tool-card">
+      <span className="label">Tool · {tool.name}({Object.values(tool.args).map((v) => JSON.stringify(v)).join(", ")})</span>
+      <div className="mono" style={{ marginTop: 6 }}>
+        {shown.slice(0, 7).map(([k, v]) => (
+          <div key={k} className="receipt-row"><span>{k.replace(/_/g, " ")}</span><span>{typeof v === "number" ? v.toLocaleString("en-US") : v}</span></div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -215,25 +297,25 @@ function AskCard({ ask, onAnswer }: { ask: Ask; onAnswer: (v: { decision?: strin
   }
   if (ask.action === "choose_company") {
     return (
-      <div className="card ask">
-        <p className="ask-title">{ask.message}</p>
-        <p className="ask-sub">A few companies match. Pick the one you meant.</p>
+      <div className="surface ask-card">
+        <h4>{ask.message}</h4>
+        <p>A few companies match. Pick the one you meant.</p>
         {ask.options?.map((o) => (
           <button key={o.symbol} className="option" onClick={() => onAnswer({ choice: o.symbol }, `${o.symbol}, ${o.name}`)}>
-            <span className="option-sym">{o.symbol}</span>
-            <span className="option-name">{o.name}</span>
+            <span className="ticker">{o.symbol}</span>
+            <span>{o.name}</span>
           </button>
         ))}
       </div>
     );
   }
   return (
-    <div className="card ask">
-      <p className="ask-title">{ask.message}</p>
-      <p className="ask-sub">Nothing changes until you say so. You’ll get an alert when these stocks move sharply or post results.</p>
-      <div className="ask-actions">
-        <button className="btn primary" onClick={() => onAnswer({ decision: "approve" }, "Yes, add them")}>Yes, add {ask.symbols?.join(", ")}</button>
-        <button className="btn" onClick={() => onAnswer({ decision: "reject" }, "Not now")}>Not now</button>
+    <div className="surface ask-card">
+      <h4>{ask.message}</h4>
+      <p>Nothing changes until you say so. You’ll get an alert when these stocks move sharply or post results.</p>
+      <div className="answer-actions">
+        <button className="btn btn-primary" onClick={() => onAnswer({ decision: "approve" }, "Yes, add them")}>Yes, add {ask.symbols?.join(", ")}</button>
+        <button className="btn btn-ghost" onClick={() => onAnswer({ decision: "reject" }, "Not now")}>Not now</button>
       </div>
     </div>
   );

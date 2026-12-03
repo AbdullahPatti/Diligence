@@ -13,7 +13,9 @@ from langgraph.types import Send, interrupt
 from ..data.provider import get_provider
 from .guardrails import check_input, find_advice, ungrounded_numbers
 from .prompts import REPORT_SYSTEM, REPORT_USER, REWRITE_NOTE
+from .calc_agent import run_calc_agent
 from .llm import get_llm
+from .memory import as_text, recall, remember
 from .planner import llm_plan, make_plan
 from ..config import get_settings
 from ..data.models import CompanySnapshot
@@ -149,8 +151,25 @@ async def guard(state: State) -> dict:
     }
 
 
+NAME_STOP = {"How", "What", "Is", "Are", "Should", "Compare", "Tell", "If", "I", "Add", "Which", "Who", "The", "My", "Rs", "PSX", "Hi", "Do", "Does", "And", "Or"}
+
+
+async def names_in(question: str) -> list[str]:
+    """Capitalised phrases that match a listed company well: 'Fauji Fertilizer', 'Engro Fertilizers'."""
+    companies = await get_provider().companies()
+    out = []
+    for phrase in re.findall(r"[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*", question):
+        words = [w for w in phrase.split() if w not in NAME_STOP]
+        phrase = " ".join(words)
+        if len(phrase) >= 3 and how_sure(search_companies(phrase, companies)) != "none" and phrase not in out:
+            out.append(phrase)
+    return out
+
+
 async def plan(state: State) -> dict:
     step("Understanding your question")
+    if state.get("user_id") and (saved := remember(state["user_id"], state["question"])):
+        step("Remembered: " + "; ".join(saved), "done")
     known = await get_provider().known_symbols()
     llm = get_llm()
     if llm:
@@ -158,6 +177,13 @@ async def plan(state: State) -> dict:
         result = await llm_plan(llm, state["question"], known, state.get("symbols", []))
     else:
         result = make_plan(state["question"], known)
+    if not result.get("mentions") and result["intent"] not in ("chat",):
+        # The rules (used when the model is down) only spot CAPITAL tickers: also try company names.
+        names = await names_in(state["question"])
+        if names:
+            result["mentions"] = names
+            if result["intent"] in ("explain", "off_topic", "compare", "company"):
+                result["intent"] = "compare" if len(names) > 1 else "company"
     # New question: forget the last question's companies, errors and attempts
     result.update({
         "companies": {"__reset__": True},
@@ -287,7 +313,41 @@ async def answer(state: State) -> dict:
     # structured data for the frontend's table and charts
     emit("report", comparison=state["comparison"], verified=not state.get("problems"), as_of=as_of,
          companies=company_cards(state))
+    if state.get("user_id"):
+        remember(state["user_id"], symbols={s: (c["name"] if isinstance(c, dict) else c.name) for s, c in state["companies"].items()})
     return reply(text)
+
+
+CHAT_SYSTEM = """You are Diligence, a friendly research assistant for the Pakistan Stock Exchange.
+This message is small talk or about the user. Reply warmly in 1 to 4 short sentences.
+
+What you remember about this user (long-term memory):
+{memory}
+
+Rules: use their name if you know it. If they ask what you remember, list it plainly. If they just told you
+something about themselves, acknowledge it and say you'll remember it. Never invent facts about them,
+never quote prices or figures, and never tell anyone to buy or sell. You can offer: researching or comparing
+PSX companies, calculators (dividend income, returns, savings growth), the markets heatmap, and saved notes."""
+
+
+async def chat(state: State) -> dict:
+    """Small talk and questions about the user, answered from long-term memory."""
+    mem = recall(state["user_id"]) if state.get("user_id") else {"name": None, "facts": [], "researched": []}
+    llm = get_llm()
+    if llm:
+        try:
+            history = [m for m in state.get("messages", [])][-8:]
+            msg = await llm.ainvoke([("system", CHAT_SYSTEM.format(memory=as_text(mem))), *history])
+            text = msg.text if hasattr(msg, "text") else str(msg.content)
+            if text.strip() and not find_advice(text):
+                return reply(text.strip())
+        except Exception as e:
+            logging.getLogger(__name__).warning("chat fell back: %s", e)
+    # without the model: say what we know, plainly
+    hello = f"Hi {mem['name']}!" if mem["name"] else "Hi!"
+    known = mem["facts"] + ([f"you've looked at {', '.join(mem['researched'][-5:])}"] if mem["researched"] else [])
+    told = (" Here's what I remember: " + "; ".join(known) + ".") if known else ""
+    return reply(f"{hello}{told} Ask me about any PSX company, compare a few, or try a calculation like “what would Rs 100,000 in FFC pay me?”")
 
 
 async def explain(state: State) -> dict:
@@ -339,8 +399,21 @@ def after_guard(state: State) -> str:
     return "respond" if state.get("blocked") else "plan"
 
 
+async def calculator(state: State) -> dict:
+    """Tool calling: Gemini picks calculators, Python does the maths."""
+    llm = get_llm()
+    if llm is None:
+        return reply("Calculations need the AI model, which isn't configured. The Calculators page does the same maths.")
+    step("Working out which calculation you need")
+    return reply(await run_calc_agent(llm, state["question"], step, emit))
+
+
 def after_plan(state: State):
     intent = state["intent"]
+    if intent == "calculate":
+        return "calculator"
+    if intent == "chat":
+        return "chat"
     if intent in ("compare", "company", "watchlist_add"):
         return "resolve"
     if intent == "explain":
@@ -377,7 +450,11 @@ builder.add_edge(START, "guard")
 builder.add_conditional_edges("guard", after_guard, ["respond", "plan"])
 builder.add_node("confirm", confirm)
 builder.add_node("resolve", resolve)
-builder.add_conditional_edges("plan", after_plan, ["resolve", "explain", "respond"])
+builder.add_node("chat", chat)
+builder.add_edge("chat", END)
+builder.add_node("calculator", calculator)
+builder.add_edge("calculator", END)
+builder.add_conditional_edges("plan", after_plan, ["resolve", "explain", "respond", "calculator", "chat"])
 builder.add_conditional_edges("resolve", after_resolve, ["fetch_one", "confirm", "respond"])
 builder.add_edge("confirm", END)
 builder.add_node("check", check)

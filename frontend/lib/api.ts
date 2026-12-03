@@ -2,8 +2,33 @@
 
 export const API = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
-/** No login yet: a random id kept in this browser. */
-export function userId(): string {
+// ---------- accounts ----------
+// Signed in: requests carry the session token, and data belongs to the account (acct_...).
+// Guest: a random id kept in this browser; signing in moves the guest's chats into the account.
+
+export type Account = { token: string; user: { id: string; name: string; email: string } };
+
+export function account(): Account | null {
+  if (typeof window === "undefined") return null;
+  try { return JSON.parse(localStorage.getItem("diligence_account") || "null"); } catch { return null; }
+}
+
+export function setAccount(a: Account | null) {
+  if (a) localStorage.setItem("diligence_account", JSON.stringify(a));
+  else localStorage.removeItem("diligence_account");
+  window.dispatchEvent(new Event("diligence:auth"));
+}
+
+const auth = (): Record<string, string> => { const a = account(); return a ? { Authorization: `Bearer ${a.token}` } : {}; };
+
+/** A link that downloads a file: links can't send headers, so the token rides in the URL. */
+export const dl = (path: string) => { const a = account(); return API + path + (a ? `${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(a.token)}` : ""); };
+
+function expired(res: Response) {
+  if (res.status === 401 && account()) { setAccount(null); window.location.href = "/signin?expired=1"; }
+}
+
+export function guestId(): string {
   let id = localStorage.getItem("diligence_user");
   if (!id) {
     id = "u_" + crypto.randomUUID().replace(/-/g, "").slice(0, 20);
@@ -12,14 +37,18 @@ export function userId(): string {
   return id;
 }
 
+export const userId = (): string => account()?.user.id || guestId();
+
 export async function getJSON<T>(path: string): Promise<T> {
-  const res = await fetch(API + path);
+  const res = await fetch(API + path, { headers: auth() });
+  expired(res);
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
   return res.json();
 }
 
 export async function send(path: string, method: "POST" | "DELETE"): Promise<any> {
-  const res = await fetch(API + path, { method });
+  const res = await fetch(API + path, { method, headers: auth() });
+  expired(res);
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
   return res.json();
 }
@@ -33,9 +62,10 @@ export type StreamEvent = { event: string; data: any };
 export async function stream(path: string, body: object, onEvent: (e: StreamEvent) => void): Promise<void> {
   const res = await fetch(API + path, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...auth() },
     body: JSON.stringify(body),
   });
+  expired(res);
   if (!res.ok || !res.body) {
     const detail = (await res.json().catch(() => ({}))).detail;
     throw new Error(typeof detail === "string" ? detail : "The server could not take that request.");
@@ -77,3 +107,32 @@ export function money(thousands: number | null | undefined): string {
 
 export const signed = (v: number | null | undefined) =>
   v === null || v === undefined ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(2)}%`;
+
+export async function post<T = any>(path: string, body: object): Promise<T> {
+  const res = await fetch(API + path, { method: "POST", headers: { "Content-Type": "application/json", ...auth() }, body: JSON.stringify(body) });
+  if (!path.startsWith("/api/auth/")) expired(res);
+  if (!res.ok) {
+    const d = (await res.json().catch(() => ({}))).detail;
+    throw new Error(typeof d === "string" ? d : "That didn't work. Check the numbers.");
+  }
+  return res.json();
+}
+
+export const rs = (v: number | null | undefined, digits = 0) => (v === null || v === undefined ? "—" : `Rs ${v.toLocaleString("en-US", { maximumFractionDigits: digits })}`);
+export const short = (name: string) => name.replace(/\s*\(.*\)$/, "").replace(/ (Company )?(Limited|Ltd\.?)$/i, "");
+export const SERIES = ["var(--forest)", "var(--coral)", "var(--sun-2)", "#5b6b8c"];
+export const saveNote = (title: string, body: string, symbols: string[] = []) => post("/api/notes", { user_id: userId(), title, body, symbols });
+
+/** Heatmap colour: deeper forest the more it rose, deeper coral the more it fell. */
+export function heat(chg: number | null | undefined): { background: string; color: string } {
+  const c = chg ?? 0;
+  const k = Math.min(Math.abs(c) / 5, 1);
+  if (Math.abs(c) < 0.05) return { background: "var(--ivory-2)", color: "var(--ink-2)" };
+  if (c > 0) return { background: `color-mix(in oklab, #1f4e3c ${18 + k * 82}%, #fbf6ea)`, color: k > 0.35 ? "#fbf6ea" : "#1f4e3c" };
+  return { background: `color-mix(in oklab, #ff6b57 ${18 + k * 82}%, #fbf6ea)`, color: k > 0.5 ? "#fff" : "#a8341f" };
+}
+
+/** Copy text; returns true when it worked. */
+export async function copy(text: string): Promise<boolean> {
+  try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
+}

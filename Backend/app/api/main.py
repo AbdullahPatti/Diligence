@@ -5,9 +5,9 @@ import re
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 from pydantic import BaseModel, Field
@@ -39,8 +39,24 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[o.strip() for o in get_settings().frontend_origins.split(",") if o.strip()],
     allow_methods=["GET", "POST", "DELETE"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Authorization"],
 )
+
+# Who is signed in for this request (None for guests). Set from the Bearer token, read by check_user.
+from contextvars import ContextVar
+SIGNED_IN: ContextVar[str | None] = ContextVar("signed_in", default=None)
+
+
+@app.middleware("http")
+async def read_session(request, call_next):
+    auth = request.headers.get("authorization", "")
+    token = request.query_params.get("token") if not auth else auth.removeprefix("Bearer ").strip()
+    user = await asyncio.to_thread(get_store().session_user, token) if token else None
+    reset = SIGNED_IN.set(user["id"] if user else None)
+    try:
+        return await call_next(request)
+    finally:
+        SIGNED_IN.reset(reset)
 
 
 # ---------- request bodies ----------
@@ -67,8 +83,11 @@ USER_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
 
 
 def check_user(user_id: str) -> None:
+    """Guest ids (u_...) work as before. An account's data needs that account's session token."""
     if not USER_ID_RE.match(user_id):
         raise HTTPException(400, "Invalid user_id")
+    if user_id.startswith("acct_") and SIGNED_IN.get() != user_id:
+        raise HTTPException(401, "Please sign in again")
 
 
 def check_owner(thread_id: str, user_id: str) -> None:
@@ -221,6 +240,260 @@ async def prices(symbol: str, days: int = Query(365, ge=7, le=1825)):
     if not hasattr(provider, "get_prices"):
         return []  # fixture mode has no price history
     return [p.model_dump(mode="json") for p in await provider.get_prices(symbol, days)]
+
+
+# ---------- markets, compare, calculators ----------
+
+_market_cache: dict = {"at": 0.0, "rows": []}
+
+
+async def market_rows() -> list[dict]:
+    import time
+    if time.time() - _market_cache["at"] > 300:  # the screener changes during the day; 5 minutes is fresh enough
+        _market_cache["rows"] = await get_provider().market()
+        _market_cache["at"] = time.time()
+    return _market_cache["rows"]
+
+
+@app.get("/api/market")
+async def market():
+    return await market_rows()
+
+
+def parse_symbols(symbols: str) -> list[str]:
+    out = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+    if not 1 <= len(out) <= 4 or not all(SYMBOL_RE.match(s) for s in out):
+        raise HTTPException(400, "Give 1 to 4 tickers, like FFC,EFERT")
+    return list(dict.fromkeys(out))
+
+
+async def build_comparison(symbols: list[str]) -> dict:
+    from ..tools.metrics import compare, compute_metrics
+    provider = get_provider()
+    snaps = await asyncio.gather(*(provider.get_company(s) for s in symbols), return_exceptions=True)
+    companies, metrics, errors = {}, {}, {}
+    for sym, snap in zip(symbols, snaps):
+        if isinstance(snap, Exception):
+            errors[sym] = f"Could not load {sym}"
+            continue
+        companies[sym] = snap.model_dump(mode="json")
+        metrics[sym] = compute_metrics(snap)
+    return {"companies": companies, "metrics": metrics, "comparison": compare(metrics), "errors": errors}
+
+
+@app.get("/api/compare")
+async def compare_route(symbols: str = Query(...), days: int = Query(365, ge=30, le=1825)):
+    syms = parse_symbols(symbols)
+    out = await build_comparison(syms)
+    provider = get_provider()
+    prices = {}
+    if hasattr(provider, "get_prices"):
+        series = await asyncio.gather(*(provider.get_prices(s, days) for s in out["companies"]), return_exceptions=True)
+        for sym, pts in zip(out["companies"], series):
+            if not isinstance(pts, Exception) and pts:
+                base = pts[0].close  # rebase to 100, so different prices race on one chart
+                prices[sym] = [{"date": p.date.isoformat(), "close": p.close, "index": round(p.close / base * 100, 2)} for p in pts]
+    out["prices"] = prices
+    return out
+
+
+class CalcIn(BaseModel):
+    args: dict
+
+
+@app.post("/api/calc/{name}")
+async def calculate(name: str, body: CalcIn):
+    from ..tools.calculators import CALCULATORS
+    fn = CALCULATORS.get(name)
+    if not fn:
+        raise HTTPException(404, "Unknown calculator")
+    try:
+        return fn(**body.args)
+    except (TypeError, ValueError) as e:
+        raise HTTPException(400, str(e))
+
+
+# ---------- saved notes and exports ----------
+
+class NoteIn(BaseModel):
+    user_id: str
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(min_length=1, max_length=20000)
+    symbols: list[str] = Field(default_factory=list, max_length=8)
+
+
+@app.post("/api/notes")
+async def save_note(note: NoteIn):
+    check_user(note.user_id)
+    return await asyncio.to_thread(get_store().save_note, note.user_id, note.title, note.body, note.symbols)
+
+
+@app.get("/api/notes")
+async def list_notes(user_id: str = Query(...)):
+    check_user(user_id)
+    return await asyncio.to_thread(get_store().list_notes, user_id)
+
+
+@app.delete("/api/notes/{note_id}")
+async def delete_note(note_id: str, user_id: str = Query(...)):
+    check_user(user_id)
+    await asyncio.to_thread(get_store().delete_note, user_id, note_id)
+    return {"ok": True}
+
+
+def download(text: str, filename: str, kind: str) -> Response:
+    return Response(text, media_type=f"{kind}; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@app.get("/api/notes/{note_id}.md")
+async def export_note(note_id: str, user_id: str = Query(...)):
+    from ..tools.exports import note_markdown
+    check_user(user_id)
+    note = await asyncio.to_thread(get_store().get_note, user_id, note_id)
+    if not note:
+        raise HTTPException(404, "Note not found")
+    slug = re.sub(r"[^a-z0-9]+", "-", note["title"].lower()).strip("-")[:40] or "note"
+    return download(note_markdown(note), f"diligence-{slug}.md", "text/markdown")
+
+
+@app.get("/api/export/compare.csv")
+async def export_compare(symbols: str = Query(...)):
+    from ..tools.exports import comparison_csv
+    syms = parse_symbols(symbols)
+    out = await build_comparison(syms)
+    return download(comparison_csv(out["comparison"]), f"diligence-{'-'.join(syms).lower()}.csv", "text/csv")
+
+
+@app.get("/api/export/watchlist.csv")
+async def export_watchlist(user_id: str = Query(...)):
+    from ..tools.exports import to_csv
+    check_user(user_id)
+    symbols = set(get_store().get_watchlist(user_id))
+    rows = [r for r in await market_rows() if r["symbol"] in symbols]
+    cols = ["symbol", "name", "sector", "price", "change_pct", "change_1y_pct", "pe", "dividend_yield"]
+    return download(to_csv(rows, cols), "diligence-watchlist.csv", "text/csv")
+
+
+@app.get("/api/export/market.csv")
+async def export_market():
+    from ..tools.exports import to_csv
+    cols = ["symbol", "name", "sector", "price", "change_pct", "change_1y_pct", "pe", "dividend_yield", "kse100"]
+    return download(to_csv(await market_rows(), cols), "diligence-psx-market.csv", "text/csv")
+
+
+# ---------- accounts ----------
+
+EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[a-z]{2,24}$", re.I)
+
+
+class RegisterIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    email: str = Field(max_length=254)
+    password: str = Field(min_length=8, max_length=200)
+    guest_id: str | None = None
+
+
+class LoginIn(BaseModel):
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=200)
+    guest_id: str | None = None
+
+
+def signed_in_response(user: dict, guest_id: str | None) -> dict:
+    store = get_store()
+    if guest_id and guest_id.startswith("u_") and USER_ID_RE.match(guest_id):
+        store.adopt(guest_id, user["id"])  # keep what they did before signing in
+    return {"token": store.new_session(user["id"]), "user": {"id": user["id"], "name": user["name"], "email": user["email"]}}
+
+
+@app.post("/api/auth/register")
+async def register(body: RegisterIn):
+    if not EMAIL_RE.match(body.email):
+        raise HTTPException(422, "That email doesn't look right")
+    user = await asyncio.to_thread(get_store().create_user, body.email, body.name, body.password)
+    if not user:
+        raise HTTPException(409, "An account with that email already exists. Sign in instead.")
+    return await asyncio.to_thread(signed_in_response, user, body.guest_id)
+
+
+@app.post("/api/auth/login")
+async def login(body: LoginIn):
+    user = await asyncio.to_thread(get_store().login, body.email, body.password)
+    if not user:
+        raise HTTPException(401, "Wrong email or password")
+    return await asyncio.to_thread(signed_in_response, user, body.guest_id)
+
+
+@app.get("/api/auth/me")
+async def me():
+    uid = SIGNED_IN.get()
+    if not uid:
+        raise HTTPException(401, "Not signed in")
+    from ..agent.memory import recall
+    with get_store().engine.connect() as c:
+        from ..store.db import users
+        from sqlalchemy import select
+        row = c.execute(select(users.c.id, users.c.name, users.c.email).where(users.c.id == uid)).mappings().first()
+    return {**dict(row), "memory": recall(uid)}
+
+
+@app.post("/api/auth/logout")
+async def logout(request: Request):
+    token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    if token:
+        await asyncio.to_thread(get_store().end_session, token)
+    return {"ok": True}
+
+
+# ---------- long-term memory ----------
+
+@app.get("/api/memory")
+async def list_memory(user_id: str = Query(...)):
+    check_user(user_id)
+    return await asyncio.to_thread(get_store().list_memories, user_id)
+
+
+class MemoryIn(BaseModel):
+    user_id: str
+    fact: str = Field(min_length=2, max_length=300)
+
+
+@app.post("/api/memory")
+async def add_memory(body: MemoryIn):
+    check_user(body.user_id)
+    await asyncio.to_thread(get_store().add_memory, body.user_id, "fact", body.fact)
+    return {"ok": True}
+
+
+@app.delete("/api/memory")
+async def forget(user_id: str = Query(...), memory_id: str | None = Query(None)):
+    check_user(user_id)
+    await asyncio.to_thread(get_store().delete_memory, user_id, memory_id)
+    return {"ok": True}
+
+
+@app.get("/api/export/chat/{thread_id}.md")
+async def export_thread(thread_id: str, user_id: str = Query(...)):
+    """The whole chat as a Markdown file."""
+    check_user(user_id)
+    check_owner(thread_id, user_id)
+    state = await app.state.graph.aget_state({"configurable": {"thread_id": thread_id}})
+    parts = ["# Diligence research chat", ""]
+    for m in state.values.get("messages", []):
+        parts += [f"## {m.content}", ""] if isinstance(m, HumanMessage) else [m.content, ""]
+    return download("\n".join(parts), f"diligence-chat-{thread_id[:8]}.md", "text/markdown")
+
+
+@app.delete("/api/threads/{thread_id}")
+async def delete_thread(thread_id: str, user_id: str = Query(...)):
+    check_user(user_id)
+    check_owner(thread_id, user_id)
+    from ..store.db import threads
+    from sqlalchemy import delete
+    with get_store().engine.begin() as c:
+        c.execute(delete(threads).where(threads.c.id == thread_id))
+    return {"ok": True}
 
 
 # ---------- alerts ----------

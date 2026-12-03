@@ -21,24 +21,24 @@ export default function ReportCard({ report }: { report: Report }) {
   const single = symbols.length === 1;
 
   return (
-    <div className="report">
+    <div className="surface report">
       <div className="report-head">
-        <span className="report-title">The numbers</span>
+        <span className="serif">The numbers</span>
         <span className={`verified ${report.verified ? "" : "warn"}`}>
           <Shield /> {report.verified ? "Every figure checked against PSX" : "Some figures unverified"}
         </span>
       </div>
       <div className="report-head" style={{ paddingTop: 0 }}>
-        <div className="chips">
+        <div className="chosen">
           {symbols.map((s) => (
-            <Link key={s} href={`/company/${s}`} className="chip">
-              <b>{s}</b><span>{report.companies[s]?.name?.replace(/ (Company )?Limited$/i, "") || ""}</span>
+            <Link key={s} href={`/company/${s}`} className="chosen-chip" style={{ paddingRight: 13 }}>
+              <span className="ticker">{s}</span><span>{report.companies[s]?.name?.replace(/ (Company )?Limited$/i, "") || ""}</span>
             </Link>
           ))}
         </div>
       </div>
 
-      <table className="metrics num">
+      <table className="data num">
         <thead>
           <tr>
             <th>Metric</th>
@@ -60,9 +60,9 @@ export default function ReportCard({ report }: { report: Report }) {
                   return (
                     <td key={s} className={lead ? "leader" : ""}>
                       <span className="cell">
-                        {lead && <span className="lead-tag">Leads</span>}
-                        <b style={{ color: v !== null && v < 0 ? "var(--down)" : undefined }}>{fmt(v)}</b>
-                        {!single && v !== null && <span className="bar"><i style={{ width: `${(Math.abs(v) / max) * 100}%`, animationDelay: `${300 + r * 60}ms` }} /></span>}
+                        
+                        <b style={{ color: v !== null && v < 0 ? "var(--down)" : undefined }}>{fmt(v)}{lead && <span className="crown">TOP</span>}</b>
+                        {!single && v !== null && <span className="cbar"><i style={{ width: `${(Math.abs(v) / max) * 100}%`, animationDelay: `${300 + r * 60}ms` }} /></span>}
                       </span>
                     </td>
                   );
@@ -73,7 +73,7 @@ export default function ReportCard({ report }: { report: Report }) {
         </tbody>
       </table>
 
-      <div className="report-foot">Source: dps.psx.com.pk · Open a company for its charts and news</div>
+      <div className="mono muted" style={{ fontSize: 12, marginTop: 12 }}>Source: dps.psx.com.pk · Open a company for its charts and news</div>
     </div>
   );
 }

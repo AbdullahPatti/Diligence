@@ -42,6 +42,16 @@ class FixtureProvider:
         """All tickers we have data for: FFC.json -> FFC"""
         return {p.stem for p in self.directory.glob("*.json")}
 
+    async def market(self) -> list[dict]:
+        """One row per company, for the markets page."""
+        rows = []
+        for p in self.directory.glob("*.json"):
+            s = CompanySnapshot.model_validate(json.loads(p.read_text()))
+            rows.append({"symbol": s.symbol, "name": s.name, "sector": s.sector, "price": s.quote.price,
+                         "change_pct": s.quote.change_pct, "change_1y_pct": s.quote.change_1y_pct,
+                         "pe": s.quote.pe_ttm, "dividend_yield": s.quote.dividend_yield, "kse100": True, "volume": None})
+        return rows
+
     async def companies(self) -> dict[str, str]:
         """ticker -> company name"""
         out = {}
@@ -98,11 +108,11 @@ class LiveProvider:
         return {} if rows.empty else rows.iloc[0].to_dict()
 
     def _sector_name(self, code) -> str | None:
-        if code is None:
-            return None
         if self._sectors is None:
             df = self._psx.sectors()
             self._sectors = {_code(r["sector_code"]): r["sector_name"] for _, r in df.iterrows()}
+        if code is None:
+            return None
         return self._sectors.get(_code(code), _code(code))
 
     def _load_companies(self) -> dict[str, str]:
@@ -176,6 +186,30 @@ class LiveProvider:
             df = df[~df["is_anomaly"]]  # drop the rows psxdata flagged
         df = df.assign(date=pd.to_datetime(df["date"]).dt.date).sort_values("date")  # oldest first
         return [PricePoint(date=d, close=float(c)) for d, c in zip(df["date"], df["close"])]
+
+    def _market(self) -> list[dict]:
+        df = self._psx.screener()
+        names = self._companies or {}
+        self._sector_name(None)  # make sure the sector table is loaded
+        out = []
+        for r in df.to_dict("records"):
+            sym = str(r["symbol"]).upper()
+            if names and sym not in names:
+                continue  # bonds, ETFs
+            pe = parse_number(r.get("pe_ratio"))
+            out.append({
+                "symbol": sym, "name": names.get(sym, sym), "sector": self._sector_name(r.get("sector")),
+                "price": parse_number(r.get("price")), "change_pct": parse_number(r.get("change_pct")),
+                "change_1y_pct": parse_number(r.get("change_1y_pct")), "pe": pe or None,
+                "dividend_yield": parse_number(r.get("dividend_yield")),
+                "kse100": "KSE100" in str(r.get("listed_in") or "").split(","),
+                "volume": parse_number(r.get("volume_avg_30d")),
+            })
+        return out
+
+    async def market(self) -> list[dict]:
+        await self.companies()  # names first
+        return await asyncio.to_thread(self._market)
 
     async def known_symbols(self) -> set[str]:
         df = await asyncio.to_thread(self._psx.screener)
