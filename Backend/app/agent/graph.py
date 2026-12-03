@@ -7,6 +7,8 @@ from ..data.provider import DataError, FixtureProvider
 from .guardrails import check_input
 from .planner import make_plan
 from ..config import get_settings
+from ..data.models import CompanySnapshot
+from ..tools.metrics import compare, compute_metrics
 
 
 def merge_dicts(old: dict | None, new: dict | None) -> dict:
@@ -22,7 +24,9 @@ class State(TypedDict, total=False):
     companies: Annotated[dict[str, dict], merge_dicts]
     errors: Annotated[dict[str, str], merge_dicts]
     answer: str
-    attempts: Annotated[dict[str, int], merge_dicts] 
+    attempts: Annotated[dict[str, int], merge_dicts]
+    metrics: dict
+    comparison: list
 
 
 provider = FixtureProvider(delay=1.0, fail_first={"EFERT"})
@@ -59,11 +63,20 @@ async def fetch_one(payload: dict) -> dict:
 async def check(state: State) -> dict:
     return {}
 
+async def analyze(state: State) -> dict:
+    metrics = {
+        symbol: compute_metrics(CompanySnapshot.model_validate(data))
+        for symbol, data in state.get("companies", {}).items()
+    }
+    return {"metrics": metrics, "comparison": compare(metrics)}
+
+
 async def answer(state: State) -> dict:
     lines = []
-    for symbol, c in state.get("companies", {}).items():
-        q = c["quote"]
-        lines.append(f"{symbol}: price {q['price']}, P/E {q['pe_ttm']}, dividend yield {q['dividend_yield']}%")
+    for row in state.get("comparison", []):
+        values = ", ".join(f"{s} {v}" for s, v in row["values"].items())
+        leader = f"  -> {row['leader']} leads" if row["leader"] else ""
+        lines.append(f"{row['label']}: {values}{leader}")
     for symbol, err in state.get("errors", {}).items():
         lines.append(f"{symbol}: {err}")
     return {"answer": "\n".join(lines)}
@@ -106,7 +119,7 @@ def after_check(state: State):
     retry = [s for s in state["symbols"] if s not in companies and attempts.get(s, 0) < max_tries]
     if retry:
         return [Send("fetch_one", {"symbol": s, "attempt": attempts[s] + 1}) for s in retry]
-    return "answer"
+    return "analyze"
 
 
 
@@ -120,7 +133,9 @@ builder.add_conditional_edges("guard", after_guard, ["respond", "plan"])
 builder.add_conditional_edges("plan", after_plan, ["fetch_one", "explain", "respond"])
 builder.add_node("check", check)
 builder.add_edge("fetch_one", "check")
-builder.add_conditional_edges("check", after_check, ["fetch_one", "answer"])
+builder.add_node("analyze", analyze)
+builder.add_conditional_edges("check", after_check, ["fetch_one", "analyze"])
+builder.add_edge("analyze", "answer")
 builder.add_edge("answer", END)
 builder.add_edge("explain", END)
 builder.add_edge("respond", END)

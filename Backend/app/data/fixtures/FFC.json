@@ -2,5 +2,9 @@
     "symbol": "FFC",
     "name": "Fauji Fertilizer (sample)",
     "sector": "FERTILIZER",
-    "quote": { "price": 410.5, "pe_ttm": 9.9, "dividend_yield": 11.5 }
+    "quote": { "price": 410.5, "pe_ttm": 9.9, "dividend_yield": 11.5 },
+    "annual": [
+      { "label": "2025", "sales": 350000000, "profit_after_tax": 61460000, "eps": 41.0 },
+      { "label": "2024", "sales": 300000000, "profit_after_tax": 52000000, "eps": 36.0 }
+    ]
   }
