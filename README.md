@@ -140,7 +140,7 @@ npm run dev                           # http://localhost:3000
 
 | Variable | Needed? | What it does |
 |---|---|---|
-| `DATABASE_URL` | yes | Postgres, e.g. `postgresql+psycopg://diligence:diligence@localhost:5433/diligence` |
+| `DATABASE_URL` | yes | Postgres, e.g. `postgresql://diligence:diligence@localhost:5433/diligence` |
 | `DATA_MODE` | yes | `live` for real PSX data, `fixture` for the offline sample data used by tests |
 | `GOOGLE_API_KEY` | recommended | Gemini. Without any model key the app still works, using rules and templates |
 | `LLM_MODEL` | no | Gemini model name |
