@@ -14,6 +14,8 @@ class Settings(BaseSettings):
 
     google_api_key: str = ""
     llm_model: str = "gemini-3.7-flash"
+    groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-120b"  # backup when Gemini fails; change in .env if Groq retires it
     data_mode: Literal["live", "fixture"] = "fixture"
 
     database_url: str = "postgresql://diligence:diligence@localhost:5433/diligence"

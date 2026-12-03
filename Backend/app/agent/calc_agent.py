@@ -16,6 +16,7 @@ from ..data.provider import get_provider
 from ..tools import calculators as calc
 from ..tools.search import how_sure, search_companies
 from .guardrails import find_advice, ungrounded_numbers
+from .llm import bind
 
 MAX_STEPS = 5
 
@@ -91,7 +92,7 @@ def summary(results: list[dict]) -> str:
 
 async def run_calc_agent(llm, question: str, step, emit) -> str:
     """Let the model call tools until it can answer. Returns the checked answer text."""
-    model = llm.bind_tools(TOOLS)
+    model = bind(llm, "bind_tools", TOOLS)
     messages = [SystemMessage(CALC_SYSTEM), HumanMessage(question)]
     results: list[dict] = []
 

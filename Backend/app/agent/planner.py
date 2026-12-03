@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from .llm import bind
+
 logger = logging.getLogger(__name__)
 
 FINANCE_WORDS = re.compile(
@@ -74,7 +76,7 @@ If the user says "also", "too", "them" or "it", include the companies from the p
 
 async def llm_plan(llm, question: str, known: set[str], previous: list[str]) -> dict:
     try:
-        planner = llm.with_structured_output(Plan)  # forces the reply into the Plan form
+        planner = bind(llm, "with_structured_output", Plan)  # forces the reply into the Plan form
         plan: Plan = await planner.ainvoke([
             ("system", PLANNER_PROMPT.format(previous=previous or "none")),
             ("human", question),
