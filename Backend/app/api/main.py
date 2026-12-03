@@ -42,7 +42,8 @@ class ChatIn(BaseModel):
 
 class ResumeIn(BaseModel):
     user_id: str
-    decision: str = Field(pattern="^(approve|reject)$")
+    decision: str | None = Field(default=None, pattern="^(approve|reject)$")
+    choice: str | None = Field(default=None, pattern="^[A-Z0-9]{1,12}$")
 
 
 # ---------- helpers ----------
@@ -126,7 +127,10 @@ async def resume(thread_id: str, body: ResumeIn):
     check_owner(thread_id, body.user_id)
     if not await pending_approval(thread_id):
         raise HTTPException(409, "Nothing is waiting for approval")
-    return EventSourceResponse(run(Command(resume=body.decision), thread_id, body.user_id))
+    if not body.decision and not body.choice:
+        raise HTTPException(422, "Send a decision or a choice")
+    value = body.choice or body.decision
+    return EventSourceResponse(run(Command(resume=value), thread_id, body.user_id))
 
 
 @app.get("/api/threads")

@@ -16,7 +16,8 @@ from .llm import get_llm
 from .planner import llm_plan, make_plan
 from ..config import get_settings
 from ..data.models import CompanySnapshot
-from ..tools.metrics import compare, compute_metrics
+from ..tools.metrics import METRICS, compare, compute_metrics
+from ..tools.search import how_sure, search_companies
 from ..store.db import get_store
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,7 @@ class State(TypedDict, total=False):
     blocked: str | None 
     intent: str    
     symbols: list[str]
+    mentions: list[str]   # names as the user typed them
     focus: str
     draft: str
     problems: list[str]
@@ -86,13 +88,14 @@ GLOSSARY = {
 
 def data_block(state: State) -> str:
     """Everything Gemini is allowed to use, as JSON."""
+    labels = {key: label for key, label, _ in METRICS}
     years = {
         sym: (data.get("annual") or [{}])[0].get("label")
         for sym, data in state["companies"].items()
     }
     return json.dumps({
         "focus": state.get("focus") or "overall",
-        "metrics": state["metrics"],
+        "metrics": {sym: {labels[k]: v for k, v in m.items()} for sym, m in state["metrics"].items()},
         "results_year": years,  # e.g. FFC: 2025, LUCK: 2026 (different year ends)
         "leaders": {r["label"]: r["leader"] for r in state["comparison"] if r["leader"]},
         "could_not_fetch": state.get("errors", {}),
@@ -147,6 +150,40 @@ async def plan(state: State) -> dict:
         "problems": [],
     })
     return result
+
+
+async def resolve(state: State) -> dict:
+    """Turn names like 'Lucky Cemnt' into tickers. Ask the user when it's unclear."""
+    step("Finding the companies")
+    companies = await get_provider().companies()
+    symbols, errors = [], {}
+
+    for mention in state.get("mentions", []):
+        if mention.upper() in companies:  # already a ticker
+            sym = mention.upper()
+        else:
+            matches = search_companies(mention, companies)
+            sureness = how_sure(matches)
+            if sureness == "none":
+                errors[mention] = f"No PSX company matches '{mention}'"
+                continue
+            if sureness == "sure":
+                sym = matches[0]["symbol"]
+            else:
+                # Human in the loop: pause and let the user pick
+                sym = interrupt({
+                    "action": "choose_company",
+                    "mention": mention,
+                    "options": matches[:4],
+                    "message": f"Which company do you mean by '{mention}'?",
+                })
+                if sym not in companies:
+                    errors[mention] = "Skipped"
+                    continue
+        if sym not in symbols:
+            symbols.append(sym)
+
+    return {"symbols": symbols, "errors": errors}
 
 
 async def fetch_one(payload: dict) -> dict:
@@ -262,6 +299,9 @@ async def respond(state: State) -> dict:
     """Polite reply for blocked or off-topic messages."""
     if state.get("blocked"):
         return reply(state["blocked"])
+    if state.get("intent") in ("compare", "company", "watchlist_add") and not state.get("symbols"):
+        missing = "; ".join(state.get("errors", {}).values()) or "No companies found"
+        return reply(f"{missing}. Try the ticker, like LUCK or MEBL.")
     return reply("I only help with Pakistan Stock Exchange companies: prices, ratios, dividends and comparisons.")
 
 
@@ -278,13 +318,19 @@ def after_guard(state: State) -> str:
 
 def after_plan(state: State):
     intent = state["intent"]
-    if intent in ("compare", "company"):
-        return [Send("fetch_one", {"symbol": s, "attempt": 1}) for s in state["symbols"]]
-    if intent == "watchlist_add":
-        return "confirm"
+    if intent in ("compare", "company", "watchlist_add"):
+        return "resolve"
     if intent == "explain":
         return "explain"
     return "respond"
+
+
+def after_resolve(state: State):
+    if not state["symbols"]:
+        return "respond"
+    if state["intent"] == "watchlist_add":
+        return "confirm"
+    return [Send("fetch_one", {"symbol": s, "attempt": 1}) for s in state["symbols"]]
 
 def after_check(state: State):
     """Retry companies that failed and still have tries left. Otherwise, move on."""
@@ -307,7 +353,9 @@ for name, fn in [("guard", guard), ("plan", plan), ("fetch_one", fetch_one),
 builder.add_edge(START, "guard")
 builder.add_conditional_edges("guard", after_guard, ["respond", "plan"])
 builder.add_node("confirm", confirm)
-builder.add_conditional_edges("plan", after_plan, ["fetch_one", "explain", "respond", "confirm"])
+builder.add_node("resolve", resolve)
+builder.add_conditional_edges("plan", after_plan, ["resolve", "explain", "respond"])
+builder.add_conditional_edges("resolve", after_resolve, ["fetch_one", "confirm", "respond"])
 builder.add_edge("confirm", END)
 builder.add_node("check", check)
 builder.add_edge("fetch_one", "check")

@@ -16,3 +16,4 @@ psxdata
 langsmith
 pytest
 pytest-asyncio
+rapidfuzz

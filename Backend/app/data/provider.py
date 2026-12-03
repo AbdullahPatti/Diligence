@@ -42,6 +42,13 @@ class FixtureProvider:
         """All tickers we have data for: FFC.json -> FFC"""
         return {p.stem for p in self.directory.glob("*.json")}
 
+    async def companies(self) -> dict[str, str]:
+        """ticker -> company name"""
+        out = {}
+        for p in self.directory.glob("*.json"):
+            out[p.stem] = json.loads(p.read_text()).get("name") or p.stem
+        return out
+
 
 def missing_fields(snap: CompanySnapshot) -> list[str]:
     """Which important pieces we could not get, so the report can say so."""
@@ -77,6 +84,8 @@ class LiveProvider:
         self._ttl = cache_minutes * 60
         self._cache: dict[str, tuple[float, CompanySnapshot]] = {}
         self._sectors: dict[str, str] | None = None
+        self._companies: dict[str, str] | None = None
+        self._companies_at = 0.0
 
     # ----- small blocking helpers (run in a thread) -----
 
@@ -96,7 +105,19 @@ class LiveProvider:
             self._sectors = {_code(r["sector_code"]): r["sector_name"] for _, r in df.iterrows()}
         return self._sectors.get(_code(code), _code(code))
 
-    # ----- the 4 provider methods -----
+    def _load_companies(self) -> dict[str, str]:
+        listed = set(self._psx.screener()["symbol"].str.upper())  # only symbols that trade
+        df = self._psx.symbols()
+        df = df[~df["is_debt"] & ~df["is_etf"]]                    # no bonds, no ETFs
+        return {s.upper(): n for s, n in zip(df["symbol"], df["name"]) if s.upper() in listed}
+
+    async def companies(self) -> dict[str, str]:
+        if self._companies is None or time.time() - self._companies_at > 24 * 3600:
+            self._companies = await asyncio.to_thread(self._load_companies)
+            self._companies_at = time.time()  # the list changes rarely: reload once a day
+        return self._companies
+
+    # ----- the provider methods -----
 
     async def get_company(self, symbol: str) -> CompanySnapshot:
         symbol = symbol.upper()
@@ -127,7 +148,7 @@ class LiveProvider:
             quote=Quote(
                 price=parse_number(row.get("price")),
                 change_pct=parse_number(row.get("change_pct")),
-                pe_ttm=parse_number(row.get("pe_ratio")),
+                pe_ttm=parse_number(row.get("pe_ratio")) or None,  # the screener shows 0 when there is no P/E
                 dividend_yield=parse_number(row.get("dividend_yield")),
                 change_1y_pct=parse_number(row.get("change_1y_pct")),
                 market_cap=parsed.get("market_cap"),
