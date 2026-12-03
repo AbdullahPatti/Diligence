@@ -23,6 +23,7 @@ class Settings(BaseSettings):
 
     max_companies: int = 6
     max_fetch_attempts: int = 2
+    max_report_rewrites: int = 1
 
 
 @lru_cache

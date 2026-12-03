@@ -85,10 +85,14 @@ async def run(inp, thread_id: str, user_id: str):
     yield event("thread", {"thread_id": thread_id})
     try:
         async for mode, chunk in app.state.graph.astream(
-            inp, config_for(thread_id, user_id), stream_mode=["custom", "updates"]
+            inp, config_for(thread_id, user_id), stream_mode=["custom", "updates", "messages"]
         ):
             if mode == "custom":
                 yield event(chunk.pop("type"), chunk)  # e.g. "step"
+            elif mode == "messages":
+                msg, meta = chunk
+                if meta.get("langgraph_node") == "write_report" and msg.text:
+                    yield event("token", {"text": msg.text})
             elif "__interrupt__" in chunk:
                 yield event("approval", chunk["__interrupt__"][0].value)
             else:

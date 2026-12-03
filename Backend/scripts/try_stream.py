@@ -14,16 +14,19 @@ get_settings()
 async def ask(graph, config, question, base):
     print(f"\nYOU: {question}")
     # stream instead of ainvoke: we get events WHILE the graph runs
-    async for mode, chunk in graph.astream({"question": question, **base}, config, stream_mode=["custom", "updates"]):
+    async for mode, chunk in graph.astream({"question": question, **base}, config, stream_mode=["custom", "updates", "messages"]):
         if mode == "custom" and chunk["type"] == "step":
             icon = {"running": "...", "done": "OK ", "error": "X  "}[chunk["status"]]
             print(f"   {icon} {chunk['label']}")
+        elif mode == "messages":
+            msg, meta = chunk
+            if meta.get("langgraph_node") == "write_report" and msg.text:
+                print(msg.text, end="", flush=True)  # type it out live
         elif mode == "updates":
             for node, update in chunk.items():
                 if node == "plan":
                     print(f"   PLAN: intent={update['intent']} symbols={update['symbols']} focus={update.get('focus', '')!r}")
-                if isinstance(update, dict) and "answer" in update:
-                    print("AGENT:\n   " + update["answer"].replace("\n", "\n   "))
+    print()
 
 
 async def main():
@@ -31,12 +34,7 @@ async def main():
         graph = build(saver)
         config = {"configurable": {"thread_id": "llm-test-1"}}
         base = {"user_id": "demo_user"}
-        for q in [
-            "How do Fauji Fertilizer and Engro compare on dividends?",
-            "ok now just Fauji",
-            "what does EPS mean?",
-            "who won the cricket match yesterday?",
-        ]:
+        for q in ["How do Fauji Fertilizer and Engro compare on dividends?"]:
             await ask(graph, config, q, base)
 
 

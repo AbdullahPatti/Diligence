@@ -1,3 +1,6 @@
+import json
+import logging
+import re
 from typing import Annotated, TypedDict
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
@@ -7,13 +10,16 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, interrupt
 
 from ..data.provider import DataError, FixtureProvider
-from .guardrails import check_input
+from .guardrails import check_input, find_advice, ungrounded_numbers
+from .prompts import REPORT_SYSTEM, REPORT_USER, REWRITE_NOTE
 from .llm import get_llm
 from .planner import llm_plan, make_plan
 from ..config import get_settings
 from ..data.models import CompanySnapshot
 from ..tools.metrics import compare, compute_metrics
 from ..store.db import get_store
+
+logger = logging.getLogger(__name__)
 
 
 def merge_dicts(old: dict | None, new: dict | None) -> dict:
@@ -33,12 +39,16 @@ def merge_dicts(old: dict | None, new: dict | None) -> dict:
     return result
 
 
-def step(label: str, status: str = "running") -> None:
-    """Send a live progress message to whoever is watching the run."""
+def emit(kind: str, **data) -> None:
+    """Send a live event (step, report, reset_text) to whoever is watching."""
     try:
-        get_stream_writer()({"type": "step", "label": label, "status": status})
+        get_stream_writer()({"type": kind, **data})
     except Exception:
         pass  # not streaming (e.g. plain ainvoke), so just skip
+
+
+def step(label: str, status: str = "running") -> None:
+    emit("step", label=label, status=status)
 
 
 def reply(text: str) -> dict:
@@ -52,6 +62,9 @@ class State(TypedDict, total=False):
     intent: str    
     symbols: list[str]
     focus: str
+    draft: str
+    problems: list[str]
+    rewrites: int
     companies: Annotated[dict[str, dict], merge_dicts]
     errors: Annotated[dict[str, str], merge_dicts]
     answer: str
@@ -62,7 +75,7 @@ class State(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]  # full chat history
 
 
-provider = FixtureProvider(delay=1.0, fail_first={"EFERT"})
+provider = FixtureProvider()
 
 GLOSSARY = {
     "p/e": "P/E (price to earnings) = share price / earnings per share. A lower P/E can mean a stock is cheaper compared to its profit.",
@@ -70,6 +83,39 @@ GLOSSARY = {
     "eps": "EPS (earnings per share) = profit / number of shares. It shows how much profit each share earned.",
 }
 
+
+
+def data_block(state: State) -> str:
+    """Everything Gemini is allowed to use, as JSON."""
+    return json.dumps({
+        "focus": state.get("focus") or "overall",
+        "metrics": state["metrics"],
+        "leaders": {r["label"]: r["leader"] for r in state["comparison"] if r["leader"]},
+        "could_not_fetch": state.get("errors", {}),
+    }, indent=1)
+
+
+def allowed_numbers(state: State) -> set[float]:
+    """Every number the report may contain: our metrics, plus the years."""
+    nums = set()
+    for m in state["metrics"].values():
+        nums.update(v for v in m.values() if v is not None)
+    for data in state["companies"].values():
+        for p in data.get("annual", []):
+            nums.update(float(y) for y in re.findall(r"\d{4}", p["label"]))
+    return nums
+
+
+def template_report(state: State) -> str:
+    """Report written by code. Used when there's no LLM, or Gemini fails."""
+    lines = []
+    for row in state.get("comparison", []):
+        values = ", ".join(f"{s} {v}" for s, v in row["values"].items())
+        leader = f" ({row['leader']} leads)" if row["leader"] else ""
+        lines.append(f"- {row['label']}: {values}{leader}")
+    for symbol, err in state.get("errors", {}).items():
+        lines.append(f"- {symbol}: {err}")
+    return "\n".join(lines)
 
 
 async def guard(state: State) -> dict:
@@ -93,6 +139,8 @@ async def plan(state: State) -> dict:
         "companies": {"__reset__": True},
         "errors": {"__reset__": True},
         "attempts": {"__reset__": True},
+        "rewrites": 0,
+        "problems": [],
     })
     return result
 
@@ -124,15 +172,58 @@ async def analyze(state: State) -> dict:
     return {"metrics": metrics, "comparison": compare(metrics)}
 
 
+async def write_report(state: State) -> dict:
+    rewriting = state.get("rewrites", 0) > 0
+    step("Rewriting report" if rewriting else "Writing report")
+    if rewriting:
+        emit("reset_text")  # tells the frontend to clear the first draft
+
+    llm = get_llm()
+    if llm is None:
+        return {"draft": template_report(state)}
+
+    feedback = REWRITE_NOTE.format(problems="\n".join(state["problems"])) if rewriting else ""
+    messages = [
+        ("system", REPORT_SYSTEM),
+        ("human", REPORT_USER.format(question=state["question"], data=data_block(state), feedback=feedback)),
+    ]
+    try:
+        parts = []
+        async for chunk in llm.astream(messages):  # word by word, so the UI can type it out
+            parts.append(chunk.text)
+        return {"draft": "".join(parts)}
+    except Exception as e:
+        logger.warning("Report writer failed, using template: %s", e)
+        return {"draft": template_report(state)}
+
+
+async def check_report(state: State) -> dict:
+    step("Checking every number against the data")
+    problems = []
+    bad = ungrounded_numbers(state["draft"], allowed_numbers(state))
+    if bad:
+        problems.append("These numbers are not in the DATA, remove them: " + ", ".join(bad[:10]))
+    advice = find_advice(state["draft"])
+    if advice:
+        problems.append("Remove investment advice: " + ", ".join(advice))
+    if problems:
+        step(f"Found {len(problems)} problem(s)", "error")
+    else:
+        step("All numbers verified", "done")
+    return {"problems": problems}
+
+
+async def bump_rewrite(state: State) -> dict:
+    return {"rewrites": state.get("rewrites", 0) + 1}
+
+
 async def answer(state: State) -> dict:
-    lines = []
-    for row in state.get("comparison", []):
-        values = ", ".join(f"{s} {v}" for s, v in row["values"].items())
-        leader = f"  -> {row['leader']} leads" if row["leader"] else ""
-        lines.append(f"{row['label']}: {values}{leader}")
-    for symbol, err in state.get("errors", {}).items():
-        lines.append(f"{symbol}: {err}")
-    return reply("\n".join(lines))
+    text = state["draft"]
+    if state.get("problems"):
+        text += "\n\n> Some figures could not be verified. Check the table."
+    # structured data for the frontend's table and charts (Step 13)
+    emit("report", comparison=state["comparison"], verified=not state.get("problems"))
+    return reply(text)
 
 
 async def explain(state: State) -> dict:
@@ -169,6 +260,12 @@ async def respond(state: State) -> dict:
         return reply(state["blocked"])
     return reply("I only help with Pakistan Stock Exchange companies: prices, ratios, dividends and comparisons.")
 
+
+
+def after_check_report(state: State) -> str:
+    if state["problems"] and state.get("rewrites", 0) < get_settings().max_report_rewrites:
+        return "bump_rewrite"
+    return "answer"
 
 
 def after_guard(state: State) -> str:
@@ -212,7 +309,13 @@ builder.add_node("check", check)
 builder.add_edge("fetch_one", "check")
 builder.add_node("analyze", analyze)
 builder.add_conditional_edges("check", after_check, ["fetch_one", "analyze"])
-builder.add_edge("analyze", "answer")
+builder.add_node("write_report", write_report)
+builder.add_node("check_report", check_report)
+builder.add_node("bump_rewrite", bump_rewrite)
+builder.add_edge("analyze", "write_report")
+builder.add_edge("write_report", "check_report")
+builder.add_conditional_edges("check_report", after_check_report, ["bump_rewrite", "answer"])
+builder.add_edge("bump_rewrite", "write_report")
 builder.add_edge("answer", END)
 builder.add_edge("explain", END)
 builder.add_edge("respond", END)
