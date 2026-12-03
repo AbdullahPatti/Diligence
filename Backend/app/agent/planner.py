@@ -17,6 +17,8 @@ WATCHLIST_ADD = re.compile(r"\b(add|put|save)\b.*\bwatch\s?list\b", re.I)
 def make_plan(question: str, known: set[str]) -> dict:
     """Decide what kind of question this is, and which companies it mentions."""
     words = re.findall(r"[A-Za-z]{2,8}", question)
+    if len(known) > 50:
+        words = [w for w in words if w.isupper()]  # live mode: only accept tickers typed in CAPITALS
     symbols = []
     for w in words:
         if w.upper() in known and w.upper() not in symbols:
@@ -59,8 +61,9 @@ If the user says "also", "too", "them" or "it", use the tickers from the previou
 async def llm_plan(llm, question: str, known: set[str], previous: list[str]) -> dict:
     try:
         planner = llm.with_structured_output(Plan)  # forces the reply into the Plan form
+        known_text = ", ".join(sorted(known)) if len(known) <= 50 else "any ticker listed on the Pakistan Stock Exchange"
         plan: Plan = await planner.ainvoke([
-            ("system", PLANNER_PROMPT.format(known=sorted(known), previous=previous or "none")),
+            ("system", PLANNER_PROMPT.format(known=known_text, previous=previous or "none")),
             ("human", question),
         ])
     except Exception as e:

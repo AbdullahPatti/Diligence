@@ -9,7 +9,7 @@ from langgraph.graph.message import add_messages
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send, interrupt
 
-from ..data.provider import DataError, FixtureProvider
+from ..data.provider import get_provider
 from .guardrails import check_input, find_advice, ungrounded_numbers
 from .prompts import REPORT_SYSTEM, REPORT_USER, REWRITE_NOTE
 from .llm import get_llm
@@ -75,7 +75,6 @@ class State(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]  # full chat history
 
 
-provider = FixtureProvider()
 
 GLOSSARY = {
     "p/e": "P/E (price to earnings) = share price / earnings per share. A lower P/E can mean a stock is cheaper compared to its profit.",
@@ -127,7 +126,7 @@ async def guard(state: State) -> dict:
 
 async def plan(state: State) -> dict:
     step("Understanding your question")
-    known = await provider.known_symbols()
+    known = await get_provider().known_symbols()
     llm = get_llm()
     if llm:
         # state["symbols"] still holds the previous question's tickers here
@@ -149,14 +148,14 @@ async def fetch_one(payload: dict) -> dict:
     symbol, attempt = payload["symbol"], payload["attempt"]
     step(f"Fetching {symbol}" + (f" (retry {attempt - 1})" if attempt > 1 else ""))
     try:
-        snap = await provider.get_company(symbol)
+        snap = await get_provider().get_company(symbol)
         step(f"Fetched {symbol}", "done")
         return {
             "companies": {symbol: snap.model_dump()},
             "errors": {symbol: None},       # clear any old error
             "attempts": {symbol: attempt},
         }
-    except DataError as e:
+    except Exception as e:  # network errors must not crash the agent either
         step(f"Could not fetch {symbol}", "error")
         return {"errors": {symbol: str(e)}, "attempts": {symbol: attempt}}
 
