@@ -1,7 +1,7 @@
 from typing import Annotated, TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import Send
+from langgraph.types import Send, interrupt
 
 from ..data.provider import DataError, FixtureProvider
 from .guardrails import check_input
@@ -27,6 +27,7 @@ class State(TypedDict, total=False):
     attempts: Annotated[dict[str, int], merge_dicts]
     metrics: dict
     comparison: list
+    watchlist: list[str]
 
 
 provider = FixtureProvider(delay=1.0, fail_first={"EFERT"})
@@ -90,6 +91,23 @@ async def explain(state: State) -> dict:
     return {"answer": "I can explain P/E, dividend yield and EPS. Or ask me about a company, like: compare FFC and EFERT."}
 
 
+async def confirm(state: State) -> dict:
+    """Pause and ask the user before changing their watchlist."""
+    symbols = state["symbols"]
+
+    # The graph STOPS here. Whatever is passed to resume becomes `decision`.
+    decision = interrupt({
+        "action": "add_to_watchlist",
+        "symbols": symbols,
+        "message": f"Add {', '.join(symbols)} to your watchlist?",
+    })
+
+    if decision == "approve":
+        new_list = sorted(set(state.get("watchlist", [])) | set(symbols))
+        return {"watchlist": new_list, "answer": f"Added {', '.join(symbols)}. Your watchlist: {', '.join(new_list)}"}
+    return {"answer": "Okay, I did not change your watchlist."}
+
+
 async def respond(state: State) -> dict:
     """Polite reply for blocked or off-topic messages."""
     if state.get("blocked"):
@@ -106,6 +124,8 @@ def after_plan(state: State):
     intent = state["intent"]
     if intent in ("compare", "company"):
         return [Send("fetch_one", {"symbol": s, "attempt": 1}) for s in state["symbols"]]
+    if intent == "watchlist_add":
+        return "confirm"
     if intent == "explain":
         return "explain"
     return "respond"
@@ -130,7 +150,9 @@ for name, fn in [("guard", guard), ("plan", plan), ("fetch_one", fetch_one),
 
 builder.add_edge(START, "guard")
 builder.add_conditional_edges("guard", after_guard, ["respond", "plan"])
-builder.add_conditional_edges("plan", after_plan, ["fetch_one", "explain", "respond"])
+builder.add_node("confirm", confirm)
+builder.add_conditional_edges("plan", after_plan, ["fetch_one", "explain", "respond", "confirm"])
+builder.add_edge("confirm", END)
 builder.add_node("check", check)
 builder.add_edge("fetch_one", "check")
 builder.add_node("analyze", analyze)
@@ -140,4 +162,8 @@ builder.add_edge("answer", END)
 builder.add_edge("explain", END)
 builder.add_edge("respond", END)
 
-graph = builder.compile()
+def build(checkpointer=None):
+    return builder.compile(checkpointer=checkpointer)
+
+
+graph = build()  # no saving; still works for scripts that don't use approval

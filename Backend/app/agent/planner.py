@@ -5,6 +5,8 @@ FINANCE_WORDS = re.compile(
     re.I,
 )
 
+WATCHLIST_ADD = re.compile(r"\b(add|put|save)\b.*\bwatch\s?list\b", re.I)
+
 
 def make_plan(question: str, known: set[str]) -> dict:
     """Decide what kind of question this is, and which companies it mentions."""
@@ -13,6 +15,9 @@ def make_plan(question: str, known: set[str]) -> dict:
     for w in words:
         if w.upper() in known and w.upper() not in symbols:
             symbols.append(w.upper())
+
+    if symbols and WATCHLIST_ADD.search(question):
+        return {"intent": "watchlist_add", "symbols": symbols}
 
     if len(symbols) >= 2:
         return {"intent": "compare", "symbols": symbols}
