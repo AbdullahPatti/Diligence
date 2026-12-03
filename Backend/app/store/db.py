@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from functools import lru_cache
 
-from sqlalchemy import Column, DateTime, MetaData, String, Table, create_engine, delete, select, text, update
+from sqlalchemy import Boolean, Column, DateTime, MetaData, String, Table, create_engine, delete, select, text, update
 
 from ..config import get_settings
 
@@ -23,6 +23,19 @@ watchlist = Table(
     Column("user_id", String(64), primary_key=True),
     Column("symbol", String(16), primary_key=True),  # two-column key: one row per user per stock
     Column("added_at", DateTime(timezone=True), nullable=False),
+)
+
+
+alerts = Table(
+    "alerts", metadata,
+    Column("id", String(120), primary_key=True),  # user:symbol:kind:day, so the same alert is never stored twice
+    Column("user_id", String(64), index=True, nullable=False),
+    Column("symbol", String(16), nullable=False),
+    Column("kind", String(20), nullable=False),     # move | results | dividend
+    Column("message", String(300), nullable=False),
+    Column("url", String(300)),
+    Column("seen", Boolean, nullable=False, default=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
 )
 
 
@@ -86,6 +99,38 @@ class Store:
     def remove_from_watchlist(self, user_id: str, symbol: str) -> None:
         with self.engine.begin() as c:
             c.execute(delete(watchlist).where(watchlist.c.user_id == user_id, watchlist.c.symbol == symbol))
+
+
+    def watchers(self) -> dict[str, list[str]]:
+        """symbol -> users watching it"""
+        out: dict[str, list[str]] = {}
+        with self.engine.connect() as c:
+            for user_id, symbol in c.execute(select(watchlist.c.user_id, watchlist.c.symbol)):
+                out.setdefault(symbol, []).append(user_id)
+        return out
+
+    # ----- alerts -----
+
+    def add_alert(self, user_id: str, symbol: str, kind: str, day: str, message: str, url: str | None = None) -> bool:
+        """Store an alert once. Returns False if it already existed."""
+        alert_id = f"{user_id}:{symbol}:{kind}:{day}"
+        with self.engine.begin() as c:
+            if c.execute(select(alerts.c.id).where(alerts.c.id == alert_id)).first():
+                return False
+            c.execute(alerts.insert().values(id=alert_id, user_id=user_id, symbol=symbol, kind=kind,
+                                             message=message[:300], url=url, seen=False, created_at=now()))
+        return True
+
+    def list_alerts(self, user_id: str) -> list[dict]:
+        with self.engine.connect() as c:
+            rows = c.execute(
+                select(alerts).where(alerts.c.user_id == user_id).order_by(alerts.c.created_at.desc()).limit(30)
+            ).mappings()
+            return [dict(r) for r in rows]
+
+    def mark_alerts_seen(self, user_id: str) -> None:
+        with self.engine.begin() as c:
+            c.execute(update(alerts).where(alerts.c.user_id == user_id).values(seen=True))
 
 
 @lru_cache

@@ -19,4 +19,5 @@ async def test_rewrite_removes_made_up_numbers_and_advice(monkeypatch):
     )
     assert result["rewrites"] == 1       # it rewrote once
     assert result["problems"] == []      # the second draft passed
-    assert result["answer"] == good
+    assert result["answer"].startswith(good)
+    assert "Data as of" in result["answer"]   # every report says how fresh the data is

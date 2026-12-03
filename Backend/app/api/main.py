@@ -15,6 +15,8 @@ from sse_starlette.sse import EventSourceResponse
 from ..agent.checkpoint import open_checkpointer
 from ..agent.graph import build
 from ..config import get_settings
+from ..data.provider import get_provider
+from ..jobs.refresh import daily_loop
 from ..store.db import get_store
 
 logger = logging.getLogger("diligence")
@@ -26,7 +28,9 @@ async def lifespan(app: FastAPI):
     get_settings()  # loads .env (LangSmith)
     async with open_checkpointer() as saver:
         app.state.graph = build(saver)  # one graph, shared by all requests
+        job = asyncio.create_task(daily_loop())  # refresh + alerts every weekday after market close
         yield
+        job.cancel()
 
 
 app = FastAPI(title="Diligence API", lifespan=lifespan)
@@ -162,6 +166,55 @@ async def remove_from_watchlist(symbol: str, user_id: str = Query(...)):
     check_user(user_id)
     get_store().remove_from_watchlist(user_id, symbol.upper())
     return {"symbols": get_store().get_watchlist(user_id)}
+
+
+# ---------- companies ----------
+
+SYMBOL_RE = re.compile(r"^[A-Z0-9]{1,12}$")
+
+
+@app.get("/api/companies/search")
+async def search(q: str = Query(..., min_length=1, max_length=60)):
+    from ..tools.search import search_companies
+    return search_companies(q, await get_provider().companies(), limit=8)
+
+
+@app.get("/api/companies/{symbol}")
+async def company(symbol: str):
+    symbol = symbol.upper()
+    if not SYMBOL_RE.match(symbol):
+        raise HTTPException(400, "Invalid symbol")
+    try:
+        snap = await get_provider().get_company(symbol)
+    except Exception:
+        raise HTTPException(404, f"Could not load {symbol}")
+    return snap.model_dump(mode="json")
+
+
+@app.get("/api/companies/{symbol}/prices")
+async def prices(symbol: str, days: int = Query(365, ge=7, le=1825)):
+    symbol = symbol.upper()
+    if not SYMBOL_RE.match(symbol):
+        raise HTTPException(400, "Invalid symbol")
+    provider = get_provider()
+    if not hasattr(provider, "get_prices"):
+        return []  # fixture mode has no price history
+    return [p.model_dump(mode="json") for p in await provider.get_prices(symbol, days)]
+
+
+# ---------- alerts ----------
+
+@app.get("/api/alerts")
+async def list_alerts(user_id: str = Query(...)):
+    check_user(user_id)
+    return await asyncio.to_thread(get_store().list_alerts, user_id)
+
+
+@app.post("/api/alerts/seen")
+async def alerts_seen(user_id: str = Query(...)):
+    check_user(user_id)
+    await asyncio.to_thread(get_store().mark_alerts_seen, user_id)
+    return {"ok": True}
 
 
 @app.get("/health")

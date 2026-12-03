@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timedelta, timezone
 import logging
 import re
 from typing import Annotated, TypedDict
@@ -111,6 +112,22 @@ def allowed_numbers(state: State) -> set[float]:
         for p in data.get("annual", []):
             nums.update(float(y) for y in re.findall(r"\d{4}", p["label"]))
     return nums
+
+
+def data_as_of(state: State) -> str | None:
+    """When the oldest piece of data was fetched, in Pakistan time, e.g. '3 Dec 2026, 4:30 PM PKT'."""
+    times = [d.get("fetched_at") for d in state.get("companies", {}).values() if d.get("fetched_at")]
+    if not times:
+        return None
+    oldest = min(datetime.fromisoformat(t) if isinstance(t, str) else t for t in times)
+    t = oldest.astimezone(timezone(timedelta(hours=5)))
+    return f"{t.day} {t:%b %Y}, {t:%I:%M %p}".replace(" 0", " ") + " PKT"
+
+
+def company_cards(state: State) -> dict:
+    """The parts of each company the frontend shows next to the report."""
+    keep = ("symbol", "name", "sector", "quote", "annual", "quarterly", "ratios", "announcements", "sources", "missing")
+    return {sym: {k: d.get(k) for k in keep} for sym, d in state.get("companies", {}).items()}
 
 
 def template_report(state: State) -> str:
@@ -262,8 +279,12 @@ async def answer(state: State) -> dict:
     text = state["draft"]
     if state.get("problems"):
         text += "\n\n> Some figures could not be verified. Check the table."
-    # structured data for the frontend's table and charts (Step 13)
-    emit("report", comparison=state["comparison"], verified=not state.get("problems"))
+    as_of = data_as_of(state)
+    if as_of:
+        text += f"\n\n_Data as of {as_of}, from the Pakistan Stock Exchange._"
+    # structured data for the frontend's table and charts
+    emit("report", comparison=state["comparison"], verified=not state.get("problems"), as_of=as_of,
+         companies=company_cards(state))
     return reply(text)
 
 
