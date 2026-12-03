@@ -17,3 +17,4 @@ langsmith
 pytest
 pytest-asyncio
 rapidfuzz
+mcp
